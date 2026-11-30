@@ -12,6 +12,8 @@ final class VMOverlayView: NSView {
     private var agentActive = false
     private var ghost: CGPoint?        // normalized (0…1 from the top left)
     private var fadeTask: Task<Void, Never>?
+    private var hint: String?
+    private var hintTask: Task<Void, Never>?
 
     override var isFlipped: Bool { true }   // guest coordinates have their origin at the top left
     override var isOpaque: Bool { false }
@@ -68,6 +70,26 @@ final class VMOverlayView: NSView {
         }
     }
 
+    /// A short message at the top of the view (e.g. how to leave fullscreen) that fades after `seconds`.
+    /// Drawn on the host only: screenshots come from the guest framebuffer and never include it.
+    func showHint(_ text: String, seconds: Double = 4) {
+        hint = text
+        needsDisplay = true
+        hintTask?.cancel()
+        hintTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.hint = nil
+            self.needsDisplay = true
+        }
+    }
+
+    func clearHint() {
+        hintTask?.cancel()
+        hint = nil
+        needsDisplay = true
+    }
+
     // MARK: drawing
 
     override func draw(_ dirtyRect: NSRect) {
@@ -91,6 +113,8 @@ final class VMOverlayView: NSView {
             accent.setFill(); dot.fill()
         }
 
+        if let hint { drawPill(hint, color: .black, at: .topCenter, size: 15) }
+
         switch inputMode {
         case .shared: break
         case .api: drawPill("View only · ⌃⌥⌘I to take control", color: .systemBlue, at: .bottomCenter)
@@ -98,20 +122,21 @@ final class VMOverlayView: NSView {
         }
     }
 
-    private enum Corner { case topRight, bottomCenter }
+    private enum Corner { case topRight, topCenter, bottomCenter }
 
-    private func drawPill(_ text: String, color: NSColor, at corner: Corner) {
+    private func drawPill(_ text: String, color: NSColor, at corner: Corner, size fontSize: CGFloat = 12) {
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
             .foregroundColor: NSColor.white,
         ]
         let s = NSAttributedString(string: text, attributes: attrs)
         let size = s.size()
-        let pad = CGSize(width: 10, height: 4)
+        let pad = CGSize(width: fontSize * 0.85, height: fontSize / 3)
         let w = size.width + pad.width * 2, h = size.height + pad.height * 2
         let origin: CGPoint
         switch corner {
         case .topRight: origin = CGPoint(x: bounds.maxX - w - 10, y: 10)
+        case .topCenter: origin = CGPoint(x: bounds.midX - w / 2, y: 40)
         case .bottomCenter: origin = CGPoint(x: bounds.midX - w / 2, y: bounds.maxY - h - 12)
         }
         let rect = NSRect(origin: origin, size: CGSize(width: w, height: h))

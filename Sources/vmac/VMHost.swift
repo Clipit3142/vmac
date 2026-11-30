@@ -571,17 +571,21 @@ final class VMHost: NSObject, NSWindowDelegate {
 
     // Takeover: hide Dock and menu bar, send system shortcuts to the guest.
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
-        // Takeover: the guest gets ⌘Tab, ⌘H and friends (capturesSystemKeys), and the host's own process
-        // switching / hiding are switched off while in fullscreen. ⌃⌥⌘F always gets you out.
-        [.fullScreen, .hideDock, .hideMenuBar, .disableProcessSwitching, .disableHideApplication]
+        // Takeover: the guest gets ⌘Tab, ⌘H, ⌃↑ and friends (capturesSystemKeys). No .disableProcessSwitching:
+        // it also switches off the host's Mission Control and Space swipes, and then the only way out is a
+        // shortcut the user may not know. Trackpad system gestures always belong to the host (macOS never hands
+        // them to apps), so they stay a way back to the host; ⌃⌥⌘F exits.
+        [.fullScreen, .hideDock, .hideMenuBar, .disableHideApplication]
     }
     func windowDidEnterFullScreen(_ notification: Notification) {
         // Takeover: the guest takes the whole screen at its native pixel size.
         vmView?.automaticallyReconfiguresDisplay = true
         applySystemKeyCapture()
         if let s = window?.screen { log("fullscreen on \(s.localizedName)") }
+        overlay?.showHint("Press ⌃⌥⌘F to exit fullscreen")
     }
     func windowDidExitFullScreen(_ notification: Notification) {
+        overlay?.clearHint()
         vmView?.automaticallyReconfiguresDisplay = cfg.display.autoResize
         if !cfg.display.autoResize { restoreGuestResolution() }
         applySystemKeyCapture()

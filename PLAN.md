@@ -353,9 +353,12 @@ can't, can't. This lines up with Claude Code's sandbox, which limits file access
   window menu, or the CLI.
 - An agent-activity border, badge and ghost cursor show while API input arrives.
 - Host shortcuts are all ⌃⌥⌘ (F fullscreen, I view-only, W hide, M minimize, Q stop) so every plain ⌘
-  shortcut reaches the guest (P4 QA: ⌘Q/⌘W used to hit vmac's own menu). Takeover also sets
-  `.disableProcessSwitching` / `.disableHideApplication`. Host Spaces/Mission Control swipes can't be
-  captured by any app (documented workaround: turn them off in Trackpad settings).
+  shortcut reaches the guest (P4 QA: ⌘Q/⌘W used to hit vmac's own menu). Takeover sets
+  `.disableHideApplication` but **not** `.disableProcessSwitching`: that flag also kills the host's
+  Exposé/Mission Control and Space swipes, which left users stuck in fullscreen (P5 QA). Host swipes can't
+  be captured by any app, so they stay a way out; a 4 s "Press ⌃⌥⌘F to exit fullscreen" hint (host overlay,
+  never in screenshots) shows on entry. Guest Mission Control: ⌃↑ — injected via the API it needs the fn
+  flag (`ctrl+fn+up`), like the guest's symbolic hotkey definition.
 - **Screen choice / external monitor** (user idea, P4 QA): `--screen external|main|N|name` on `start` and
   `view`, `window.screen` in vmac.json, `vmac view --list-screens`. Fullscreen on a second display gives the
   guest that whole monitor at native resolution; unplugging it brings the window back to the main screen.

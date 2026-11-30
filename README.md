@@ -126,8 +126,10 @@ JSON with an HTTP status: 400 bad request, 409 wrong state, 423 agents locked ou
 
 All plain ⌘ shortcuts (⌘Q, ⌘W, ⌘Tab, ⌘Space, …) go to the guest; the host's own keys are all ⌃⌥⌘.
 macOS's three- and four-finger swipes (Spaces, Mission Control) are handled by the host before any app
-sees them, so they can't reach the VM; turn them off in System Settings › Trackpad › More Gestures if they
-get in the way. Pinch, rotate, smart zoom and scrolling do reach the guest.
+sees them, so they can't reach the VM. They stay the host's, in fullscreen too: swiping is a way back to
+your Mac, and fullscreen shows a "Press ⌃⌥⌘F to exit fullscreen" hint when it starts. For the guest's
+Mission Control use the keyboard (⌃↑, or `vmac input key ctrl+fn+up` from the API). Pinch, rotate, smart
+zoom and scrolling do reach the guest.
 
 **External monitor as the VM's screen.** `vmac view --fullscreen --screen external` (or `vmac start
 --fullscreen --screen external`) gives the VM the whole second display at its native resolution, so it
