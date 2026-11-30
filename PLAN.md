@@ -4,7 +4,9 @@ A Swift CLI (`vmac`) that creates and runs macOS virtual machines using Apple's 
 It offers an optional native window, a fullscreen "takeover" mode, resource caps with overrides, multi-drive
 storage, and a local automation API plus an MCP server so LLM agents can see and drive the VM.
 
-Status (2026-11-29): **P1 done, P2 `create` and basic P3 lifecycle built** (see README "Status"). ✅ = verified on this machine.
+Status (2026-11-30): **P1, P2 and P3 done** (control socket, live status, pause/resume/suspend/restart,
+view/hide, StorageGuard); P4 window work partly done (window, fullscreen takeover, show/hide). See README
+"Status". ✅ = verified on this machine.
 
 ---
 
@@ -404,6 +406,27 @@ and needs no download.
 
 ---
 
+## 12a. Settings window (P7, after the API and MCP)
+
+A native SwiftUI window in VMac.app, opened with `vmac ui`. It adds to the CLI, never replaces it: both
+read and write the same `vmac.json` and share VMacCore's validation (Caps, Placer, config checks), so a
+setting can't be valid in one and rejected in the other.
+
+- **Sidebar:** VMs from the registry (and below the current folder), with state, a live screenshot thumbnail
+  (from the P5 screen API), and Start / Stop / Open Window.
+- **VM settings, in tabs:**
+  - Hardware: CPU and memory sliders showing the soft cap and hard limit live; display presets including
+    "match this screen".
+  - Storage: drives with speed rank and free-space bar, data disks, snapshots with restore.
+  - Region: searchable pickers fed by macOS's own locale, language, time zone and keyboard-layout lists.
+  - Guest: automation defaults as toggles, appearance, opt-in passwordless sudo.
+  - Advanced: overrides with their risk shown inline, network mode, shared folders.
+  - Create-only fields greyed out; "applies on restart" badges on fields that need a reboot.
+- **New VM:** a step-by-step `vmac create` that previews disk placement and caps before writing anything.
+- Built with the macOS design guidance (macOS 27 window chrome, Liquid Glass where it fits).
+
+---
+
 ## 13. Source layout
 ```
 Package.swift
@@ -434,9 +457,10 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P4 | Window, fullscreen takeover, input modes, activity indicator | manual QA checklist |
 | P5 | Screen/input API, OCR, typing, exec/files/clipboard | integration test drives TextEdit |
 | P6 | MCP, skill, `llm install`, strict scope | Claude Code completes a task in the VM using only the skill |
-| P7 | Data disks across drives, `disk grow`, clone/`--from`, snapshots/`reset`, shares | — |
-| P8 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |
-| P9 | Docs, `--json` everywhere, polish | — |
+| P7 | Settings window (`vmac ui`, §12a) | every vmac.json setting editable with live caps; New VM flow matches `vmac create` |
+| P8 | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | — |
+| P9 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |
+| P10 | Docs, `--json` everywhere, polish | — |
 
 P1 and the non-VM parts of P3–P6 can be built and unit-tested now. Anything that boots a VM waits for disk
 space.

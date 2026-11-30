@@ -55,6 +55,50 @@ public final class VMRunner: NSObject, VZVirtualMachineDelegate {
         markStopped(nil)
     }
 
+    public func pause() async throws {
+        guard vm.canPause else { throw VMacError(.wrongState, "the VM can't be paused right now (\(stateName))") }
+        try await vm.pause()
+    }
+
+    public func resume() async throws {
+        guard vm.canResume else { throw VMacError(.wrongState, "the VM can't be resumed right now (\(stateName))") }
+        try await vm.resume()
+    }
+
+    /// Pauses (if needed) and writes the full machine state to `url`. The VM stays paused afterwards.
+    public func saveState(to url: URL) async throws {
+        if vm.state == .running { try await pause() }
+        try? FileManager.default.removeItem(at: url)
+        do { try await vm.saveMachineStateTo(url: url) } catch {
+            throw VMacError(.virtualization, "couldn't save the VM's state: \(error.localizedDescription)")
+        }
+    }
+
+    /// Restores a saved state into this (stopped) VM and resumes it.
+    public func restoreState(from url: URL) async throws {
+        stopped = false
+        do { try await vm.restoreMachineStateFrom(url: url) } catch {
+            throw VMacError(.virtualization, "couldn't restore the saved state: \(error.localizedDescription)")
+        }
+        try await vm.resume()
+    }
+
+    public var stateName: String {
+        switch vm.state {
+        case .stopped: "stopped"
+        case .running: "running"
+        case .paused: "paused"
+        case .error: "error"
+        case .starting: "starting"
+        case .pausing: "pausing"
+        case .resuming: "resuming"
+        case .stopping: "stopping"
+        case .saving: "saving"
+        case .restoring: "restoring"
+        @unknown default: "unknown"
+        }
+    }
+
     /// Asks the guest to shut down (like pressing the power button).
     public func requestStop() -> Bool {
         guard vm.canRequestStop else { return false }
