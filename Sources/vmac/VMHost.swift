@@ -20,7 +20,10 @@ final class VMHost: NSObject, NSWindowDelegate {
 
     var window: NSWindow?
     var vmView: VZVirtualMachineView?
-    var escapeMonitor: Any?
+    var overlay: VMOverlayView?
+    var keyMonitor: Any?
+    private(set) var inputMode: InputMode
+    var inputMenuItems: [InputMode: NSMenuItem] = [:]
     var signalSources: [DispatchSourceSignal] = []
 
     private(set) var state = "starting"
@@ -30,9 +33,10 @@ final class VMHost: NSObject, NSWindowDelegate {
     var restoredFromSuspend = false
     var warnedLow = Set<String>()
 
-    init(bundle: VMBundle, mode: WindowMode, recovery: Bool, hasGUI: Bool) throws {
+    init(bundle: VMBundle, mode: WindowMode, recovery: Bool, hasGUI: Bool, inputMode: InputMode?) throws {
         self.bundle = bundle
         self.cfg = try bundle.loadConfig()
+        self.inputMode = inputMode ?? cfg.window.inputMode
         self.initialMode = mode
         self.recovery = recovery
         self.hasGUI = hasGUI
@@ -210,6 +214,9 @@ final class VMHost: NSObject, NSWindowDelegate {
                 return try await power(req.json(PowerRequest.self).action)
             case ("POST", "/v1/window"):
                 return try window(req.json(WindowRequest.self).mode)
+            case ("POST", "/v1/input-mode"):
+                setInputMode(try req.json(InputModeRequest.self).mode)
+                return .json(OKReply(state: state, message: "input: \(inputMode.rawValue)"))
             default:
                 return .error(VMacError(.notFound, "no endpoint \(req.method) \(req.path)"))
             }
@@ -222,7 +229,7 @@ final class VMHost: NSObject, NSWindowDelegate {
 
     func status() -> HostStatus {
         HostStatus(name: cfg.name, state: state, pausedReason: pausedReason, mode: currentMode.rawValue,
-                   windowVisible: window?.isVisible ?? false, pid: getpid(), startedAt: startedAt,
+                   inputMode: inputMode.rawValue, windowVisible: window?.isVisible ?? false, pid: getpid(), startedAt: startedAt,
                    restoredFromSuspend: restoredFromSuspend, ip: GuestNet.ipAddress(forMAC: cfg.network.mac),
                    cpu: cfg.cpu, memory: cfg.memory.description,
                    display: "\(cfg.display.width)x\(cfg.display.height)@\(cfg.display.ppi)", storage: lastHealth)
@@ -252,6 +259,56 @@ final class VMHost: NSObject, NSWindowDelegate {
             Task { try? await suspend() }
             return .json(OKReply(state: "suspending"), status: 202)
         }
+    }
+
+    // MARK: input modes
+
+    func setInputMode(_ mode: InputMode) {
+        guard mode != inputMode else { return }
+        inputMode = mode
+        overlay?.inputMode = mode
+        applySystemKeyCapture()
+        for (m, item) in inputMenuItems { item.state = m == mode ? .on : .off }
+        updateTitle()
+        log("input mode: \(mode.label)")
+    }
+
+    /// Cmd-Tab etc. go to the guest in fullscreen (or if configured) — but never while the user is view-only.
+    func applySystemKeyCapture() {
+        guard let v = vmView else { return }
+        let full = window?.styleMask.contains(.fullScreen) ?? false
+        v.capturesSystemKeys = inputMode.userInputAllowed && (full || cfg.window.captureSystemKeys)
+    }
+
+    func updateTitle() {
+        window?.title = "\(cfg.name) — vmac" + (inputMode == .shared ? "" : " (\(inputMode.label))")
+    }
+
+    /// For the P5 input API: refuse when the user has locked agents out, and light up the indicator.
+    func admitAPIInput(at guestPixel: CGPoint?) throws {
+        guard inputMode.apiInputAllowed else {
+            throw VMacError(.locked, "the user has locked agents out of \(cfg.name) (input mode: user)",
+                            hint: "screenshots still work; ask the user to run `vmac input-mode shared`")
+        }
+        overlay?.noteAgentActivity(at: guestPixel)
+    }
+
+    /// Resizes the guest display to the window's current pixel size (one-off).
+    func matchGuestToWindow() {
+        guard let v = vmView, let w = window, let display = runner.vm.graphicsDevices.first?.displays.first else { return }
+        let scale = w.backingScaleFactor
+        let size = CGSize(width: (v.bounds.width * scale).rounded(), height: (v.bounds.height * scale).rounded())
+        do { try display.reconfigure(sizeInPixels: size) } catch { log("resize failed: \(error.localizedDescription)") }
+        overlay?.guestPixels = size
+    }
+
+    /// Puts the guest display back to the configured resolution.
+    func restoreGuestResolution() {
+        guard let display = runner.vm.graphicsDevices.first?.displays.first else { return }
+        vmView?.automaticallyReconfiguresDisplay = false
+        let size = CGSize(width: cfg.display.width, height: cfg.display.height)
+        do { try display.reconfigure(sizeInPixels: size) } catch { log("resize failed: \(error.localizedDescription)") }
+        overlay?.guestPixels = size
     }
 
     // MARK: window
@@ -309,23 +366,47 @@ final class VMHost: NSObject, NSWindowDelegate {
         }
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        w.title = "\(cfg.name) — vmac"
-        w.contentView = view
+        // The VM view fills the window; the overlay sits on top of it.
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        view.frame = container.bounds
+        view.autoresizingMask = [.width, .height]
+        container.addSubview(view)
+        let ov = VMOverlayView(frame: container.bounds)
+        ov.inputMode = inputMode
+        ov.guestPixels = CGSize(width: cfg.display.width, height: cfg.display.height)
+        container.addSubview(ov)
+        overlay = ov
+
+        w.contentView = container
         w.delegate = self
         w.isReleasedWhenClosed = false
         w.collectionBehavior = [.fullScreenPrimary]
         if !cfg.display.autoResize { w.contentAspectRatio = size }
         w.center()
         window = w
+        updateTitle()
+        applySystemKeyCapture()
 
-        // ⌃⌥⌘F leaves (or enters) fullscreen; caught before the guest sees it.
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+        // Host hotkeys are caught before the guest sees them:
+        //   ⌃⌥⌘F  toggle fullscreen takeover      ⌃⌥⌘I  toggle view-only (agent has control)
+        // In view-only mode every other key aimed at this window is dropped (mouse input is blocked by the overlay).
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] e in
+            let isOurs = e.window
+            let type = e.type
             let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if mods == [.control, .option, .command], e.charactersIgnoringModifiers?.lowercased() == "f" {
-                MainActor.assumeIsolated { self?.window?.toggleFullScreen(nil) }
-                return nil
+            let key = e.charactersIgnoringModifiers?.lowercased()
+            let keep: Bool = MainActor.assumeIsolated {
+                guard let self, isOurs === self.window else { return true }
+                if type == .keyDown, mods == [.control, .option, .command] {
+                    switch key {
+                    case "f": self.window?.toggleFullScreen(nil); return false
+                    case "i": self.setInputMode(self.inputMode == .api ? .shared : .api); return false
+                    default: break
+                    }
+                }
+                return self.inputMode.userInputAllowed
             }
-            return e
+            return keep ? e : nil
         }
         return w
     }
@@ -345,12 +426,41 @@ final class VMHost: NSObject, NSWindowDelegate {
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(withTitle: "Toggle Fullscreen (⌃⌥⌘F)", action: #selector(menuFullscreen), keyEquivalent: "").target = self
         viewMenu.addItem(withTitle: "Capture System Keys", action: #selector(menuCaptureKeys), keyEquivalent: "").target = self
+        viewMenu.addItem(withTitle: "Match Guest to Window Size", action: #selector(menuMatchWindow), keyEquivalent: "").target = self
+        viewMenu.addItem(withTitle: "Restore Configured Resolution (\(cfg.display.width)×\(cfg.display.height))",
+                         action: #selector(menuRestoreResolution), keyEquivalent: "").target = self
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Close Window, Keep Running", action: #selector(menuHide), keyEquivalent: "w").target = self
         viewMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         viewItem.submenu = viewMenu
+
+        let inputItem = NSMenuItem(); main.addItem(inputItem)
+        let inputMenu = NSMenu(title: "Input")
+        let titles: [(InputMode, String)] = [
+            (.shared, "Shared (you and agents)"),
+            (.api, "View Only — Agent Has Control (⌃⌥⌘I)"),
+            (.user, "Lock Agents Out"),
+        ]
+        inputMenuItems = [:]
+        for (mode, title) in titles {
+            let item = inputMenu.addItem(withTitle: title, action: #selector(menuInputMode), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = mode == inputMode ? .on : .off
+            inputMenuItems[mode] = item
+        }
+        inputItem.submenu = inputMenu
         return main
     }
+
+    @objc func menuInputMode(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let m = InputMode(rawValue: raw) { setInputMode(m) }
+    }
+    @objc func menuMatchWindow() {
+        vmView?.automaticallyReconfiguresDisplay = true
+        matchGuestToWindow()
+    }
+    @objc func menuRestoreResolution() { restoreGuestResolution() }
 
     @objc func menuStop() { Task { await gracefulStop() } }
     @objc func menuForceStop() { Task { await forceStop() } }
@@ -376,8 +486,14 @@ final class VMHost: NSObject, NSWindowDelegate {
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
         [.fullScreen, .hideDock, .hideMenuBar]
     }
-    func windowDidEnterFullScreen(_ notification: Notification) { vmView?.capturesSystemKeys = true }
-    func windowDidExitFullScreen(_ notification: Notification) { vmView?.capturesSystemKeys = cfg.window.captureSystemKeys }
+    func windowDidEnterFullScreen(_ notification: Notification) { applySystemKeyCapture() }
+    func windowDidExitFullScreen(_ notification: Notification) { applySystemKeyCapture() }
+    func windowDidResize(_ notification: Notification) {
+        // With auto-resize on, the guest follows the window; keep the ghost-cursor mapping in step.
+        if vmView?.automaticallyReconfiguresDisplay == true, let d = runner.vm.graphicsDevices.first?.displays.first {
+            overlay?.guestPixels = d.sizeInPixels
+        }
+    }
 
     // MARK: signals and bookkeeping
 
@@ -433,6 +549,7 @@ enum HostEntry {
         var path: String?
         var mode = WindowMode.headless
         var recovery = false
+        var inputMode: InputMode?
         var i = 0
         while i < args.count {
             switch args[i] {
@@ -440,12 +557,16 @@ enum HostEntry {
                 i += 1
                 guard i < args.count, let m = WindowMode(rawValue: args[i]) else { fail(VMacError(.usage, "bad --mode")) }
                 mode = m
+            case "--input-mode":
+                i += 1
+                guard i < args.count, let m = InputMode(rawValue: args[i]) else { fail(VMacError(.usage, "bad --input-mode")) }
+                inputMode = m
             case "--recovery": recovery = true
             default: path = args[i]
             }
             i += 1
         }
-        guard let path else { fail(VMacError(.usage, "usage: vmac __host <path> [--mode headless|window|fullscreen]")) }
+        guard let path else { fail(VMacError(.usage, "usage: vmac __host <path> [--mode headless|window|fullscreen] [--input-mode shared|api|user]")) }
 
         // A GUI login session is needed for windows; over plain SSH there is none.
         let hasGUI = CGSessionCopyCurrentDictionary() != nil
@@ -454,7 +575,8 @@ enum HostEntry {
         }
 
         let host: VMHost
-        do { host = try VMHost(bundle: VMBundle(root: URL(fileURLWithPath: path)), mode: mode, recovery: recovery, hasGUI: hasGUI) }
+        do { host = try VMHost(bundle: VMBundle(root: URL(fileURLWithPath: path)), mode: mode, recovery: recovery,
+                               hasGUI: hasGUI, inputMode: inputMode) }
         catch { fail(error) }
 
         if hasGUI {

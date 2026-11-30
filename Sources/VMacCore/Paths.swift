@@ -61,7 +61,7 @@ public struct VMBundle: Sendable {
         guard let rel = disk.path else { throw VMacError(.storage, "disk has no path yet (VM not created?)") }
         guard let uuid = disk.volumeUUID else { return root.appendingPathComponent(rel) }
         guard let d = drives.first(where: { $0.volumeUUID == uuid }) else {
-            throw VMacError(.storage, "the drive holding \(rel) (volume \(uuid)) is not connected",
+            throw VMacError(.storage, "drive '\(disk.drive)' isn't connected (it holds this VM's \((rel as NSString).lastPathComponent); volume \(uuid))",
                             hint: "connect it and try again; `vmac storage list` shows mounted drives")
         }
         return URL(fileURLWithPath: d.mountPath).appendingPathComponent(rel)

@@ -13,6 +13,8 @@ struct Start: AsyncParsableCommand {
     @Flag(name: .long, help: "No window (default unless the config says otherwise).") var headless = false
     @Flag(name: .long, help: "Boot into macOS Recovery.") var recovery = false
     @Flag(name: .long, help: "Stay attached to this terminal; Ctrl-C stops the VM.") var foreground = false
+    @Option(name: .long, help: "Who may send input: shared, api (view-only for you) or user (agents locked out).") var inputMode: InputMode?
+    @Flag(name: .long, help: "Same as --input-mode api: watch an agent without bumping it.") var viewOnly = false
     @OptionGroup var globals: Globals
 
     @MainActor
@@ -24,9 +26,10 @@ struct Start: AsyncParsableCommand {
             if let pid = bundle.runningPID { throw VMacError(.wrongState, "\(cfg.name) is already running (pid \(pid))", hint: mode == .headless ? nil : "show it with `vmac view`") }
             if foreground {
                 // Become the host process in place: same terminal, Ctrl-C stops the VM.
-                try HostLauncher.execInPlace(bundle: bundle, mode: mode, recovery: recovery)
+                try HostLauncher.execInPlace(bundle: bundle, mode: mode, recovery: recovery, inputMode: viewOnly ? .api : inputMode)
             }
-            try await HostLauncher.launch(bundle: bundle, name: cfg.name, mode: mode, recovery: recovery, json: globals.json)
+            try await HostLauncher.launch(bundle: bundle, name: cfg.name, mode: mode, recovery: recovery,
+                                         inputMode: viewOnly ? .api : inputMode, json: globals.json)
         }
     }
 }
@@ -42,12 +45,15 @@ struct Restart: AsyncParsableCommand {
             let bundle = try globals.bundle()
             let cfg = try bundle.loadConfig()
             var mode = cfg.window.default
+            var input: InputMode?
             if bundle.runningPID != nil {
-                if let s = try? ControlClient(bundle: bundle).get("/v1/status").check().decode(HostStatus.self),
-                   let m = WindowMode(rawValue: s.mode) { mode = m }
+                if let s = try? ControlClient(bundle: bundle).get("/v1/status").check().decode(HostStatus.self) {
+                    mode = WindowMode(rawValue: s.mode) ?? mode
+                    input = InputMode(rawValue: s.inputMode)
+                }
                 try await PowerControl.stop(bundle, name: cfg.name, force: force, timeout: 150, quiet: globals.json)
             }
-            try await HostLauncher.launch(bundle: bundle, name: cfg.name, mode: mode, recovery: false, json: globals.json)
+            try await HostLauncher.launch(bundle: bundle, name: cfg.name, mode: mode, recovery: false, inputMode: input, json: globals.json)
         }
     }
 }
@@ -55,11 +61,17 @@ struct Restart: AsyncParsableCommand {
 enum HostLauncher {
     /// Spawns a detached host process and waits until it reports running (or fails).
     @MainActor
-    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, json: Bool) async throws {
+    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, json: Bool) async throws {
+        // Fail fast with a clear message for the common cases instead of launching a doomed host.
+        let cfg = try bundle.loadConfig()
+        let drives = DriveScanner.scan()
+        for disk in [cfg.storage.boot] + cfg.storage.data { _ = try bundle.resolve(disk, drives: drives) }
+
         let resuming = FileManager.default.fileExists(atPath: bundle.stateURL.path) && !recovery
         let state = bundle.dotDir.appendingPathComponent("host.state")
         try? FileManager.default.removeItem(at: state)
-        let pid = try spawn(bundle: bundle, mode: mode, recovery: recovery)
+        let logStart = (try? FileManager.default.attributesOfItem(atPath: bundle.hostLogURL.path)[.size] as? UInt64) ?? 0
+        let pid = try spawn(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode)
         if resuming && !json { Output.err("resuming suspended session…") }
 
         let deadline = Date().addingTimeInterval(120)
@@ -70,19 +82,31 @@ enum HostLauncher {
                 else { print("\(name) \(resuming ? "resumed" : "started") (\(mode.rawValue), pid \(pid)); logs: vmac logs") }
                 return
             }
-            if s.hasPrefix("error") || kill(pid, 0) != 0 {
-                let tail = (try? String(contentsOf: bundle.hostLogURL, encoding: .utf8))?
-                    .split(separator: "\n").suffix(5).joined(separator: "\n") ?? ""
-                throw VMacError(.virtualization, "\(name) failed to start\n\(tail)")
+            // Reap the child if it exited; a dead-but-unreaped child still answers kill(pid, 0).
+            var status: Int32 = 0
+            let exited = waitpid(pid, &status, WNOHANG) == pid
+            if s.hasPrefix("error") || exited {
+                throw VMacError(.virtualization, "\(name) failed to start: \(newLogLines(bundle, from: logStart))")
             }
             try await Task.sleep(for: .milliseconds(300))
         }
         throw VMacError(.timeout, "\(name) didn't report running within 120s", hint: "see `vmac logs`")
     }
 
+    /// What the host wrote to its log during this launch (its error message, usually).
+    static func newLogLines(_ bundle: VMBundle, from offset: UInt64) -> String {
+        guard let h = try? FileHandle(forReadingFrom: bundle.hostLogURL) else { return "see `vmac logs`" }
+        defer { try? h.close() }
+        try? h.seek(toOffset: offset)
+        let text = String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
+            .split(separator: "\n").map { $0.replacingOccurrences(of: "error: ", with: "") }
+            .filter { !$0.contains("sandbox_extension") }
+        return text.isEmpty ? "see `vmac logs`" : text.suffix(4).joined(separator: "\n")
+    }
+
     /// Re-executes this binary as a detached `vmac __host` process (own session, logs to host.log).
-    static func spawn(bundle: VMBundle, mode: WindowMode, recovery: Bool) throws -> pid_t {
-        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery)
+    static func spawn(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil) throws -> pid_t {
+        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode)
         try FileManager.default.createDirectory(at: bundle.dotDir, withIntermediateDirectories: true)
         let log = bundle.hostLogURL.path
         var fa: posix_spawn_file_actions_t?
@@ -106,19 +130,20 @@ enum HostLauncher {
     }
 
     /// Replaces this process with `vmac __host …` (used by --foreground).
-    static func execInPlace(bundle: VMBundle, mode: WindowMode, recovery: Bool) throws -> Never {
-        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery)
+    static func execInPlace(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil) throws -> Never {
+        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode)
         let cargs = args.map { strdup($0) } + [nil]
         execv(args[0], cargs)
         throw VMacError(.io, "couldn't start host process: \(String(cString: strerror(errno)))")
     }
 
-    static func hostArgs(bundle: VMBundle, mode: WindowMode, recovery: Bool) throws -> [String] {
+    static func hostArgs(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode?) throws -> [String] {
         // Resolve symlinks (e.g. dist -> ~/Library/Caches/…) so the host runs from the real bundle path.
         guard let raw = Bundle.main.executablePath else { throw VMacError(.io, "can't locate the vmac executable") }
         let exe = URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
         var args = [exe, "__host", bundle.root.path, "--mode", mode.rawValue]
         if recovery { args.append("--recovery") }
+        if let m = inputMode { args += ["--input-mode", m.rawValue] }
         return args
     }
 }
@@ -255,6 +280,43 @@ struct Hide: AsyncParsableCommand {
     }
 }
 
+struct InputModeCmd: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "input-mode",
+        abstract: "Show or set who may control a running VM: shared, api (view-only for you) or user (agents locked out).",
+        discussion: "⌃⌥⌘I in the VM window toggles view-only. --save also makes the mode the default for future starts.")
+    @Argument(help: "shared, api or user (omit to show the current mode).") var mode: InputMode?
+    @Flag(name: .long, help: "Also store it in vmac.json as the default.") var save = false
+    @OptionGroup var globals: Globals
+
+    func run() async throws {
+        try await handle(json: globals.json) {
+            let b = try globals.bundle()
+            if let m = mode {
+                if save {
+                    var cfg = try b.loadConfig()
+                    cfg.window.inputMode = m
+                    try cfg.save(to: b.root)
+                }
+                if b.runningPID != nil {
+                    _ = try ControlClient(bundle: b).post("/v1/input-mode", InputModeRequest(mode: m)).check()
+                } else if !save {
+                    throw VMacError(.wrongState, "\((try? b.loadConfig().name) ?? "the VM") isn't running", hint: "add --save to set the default for the next start")
+                }
+                globals.json ? Output.json(["inputMode": m.rawValue]) : print("input: \(m.label)\(save ? " (saved as default)" : "")")
+            } else {
+                let current: String
+                if b.runningPID != nil {
+                    current = try ControlClient(bundle: b).get("/v1/status").check().decode(HostStatus.self).inputMode
+                } else {
+                    current = try b.loadConfig().window.inputMode.rawValue + " (default; not running)"
+                }
+                globals.json ? Output.json(["inputMode": current]) : print(current)
+            }
+        }
+    }
+}
+
 // MARK: status / info / list / logs / delete
 
 struct VMStatus: Encodable {
@@ -263,6 +325,7 @@ struct VMStatus: Encodable {
     var state: String
     var pausedReason: String?
     var mode: String?
+    var inputMode: String?
     var pid: Int32?
     var ip: String?
     var uptime: String?
@@ -294,7 +357,7 @@ struct VMStatus: Encodable {
             let s = Int(Date().timeIntervalSince(l.startedAt))
             uptime = s >= 3600 ? "\(s / 3600)h\((s % 3600) / 60)m" : "\(s / 60)m\(s % 60)s"
         }
-        return VMStatus(name: c.name, path: b.root.path, state: state, pausedReason: live?.pausedReason, mode: live?.mode,
+        return VMStatus(name: c.name, path: b.root.path, state: state, pausedReason: live?.pausedReason, mode: live?.mode, inputMode: live?.inputMode,
                         pid: pid, ip: live?.ip ?? (pid != nil ? GuestNet.ipAddress(forMAC: c.network.mac) : nil), uptime: uptime,
                         cpu: c.cpu, memory: c.memory.description, display: "\(c.display.width)x\(c.display.height)@\(c.display.ppi)",
                         network: c.network.mode.rawValue, disks: disks, storage: live?.storage,
@@ -313,6 +376,7 @@ struct Status: ParsableCommand {
             var head = "\(s.name)  \(s.state)"
             if let r = s.pausedReason { head += " (\(r))" }
             if let m = s.mode { head += "  \(m)" }
+            if let i = s.inputMode, i != "shared" { head += "  input: \(i)" }
             if let u = s.uptime { head += "  up \(u)" }
             if let ip = s.ip { head += "  ip \(ip)" }
             if let p = s.pid { head += "  pid \(p)" }

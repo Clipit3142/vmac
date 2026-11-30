@@ -10,6 +10,8 @@ public struct VMacError: Error, CustomStringConvertible, Sendable {
         case timeout = 5
         case capExceeded = 6
         case storage = 7
+        /// The user locked agents out (input mode "user"). HTTP 423.
+        case locked = 8
         case virtualization = 10
         case io = 11
     }

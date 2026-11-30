@@ -4,9 +4,9 @@ A Swift CLI (`vmac`) that creates and runs macOS virtual machines using Apple's 
 It offers an optional native window, a fullscreen "takeover" mode, resource caps with overrides, multi-drive
 storage, and a local automation API plus an MCP server so LLM agents can see and drive the VM.
 
-Status (2026-11-30): **P1, P2 and P3 done** (control socket, live status, pause/resume/suspend/restart,
-view/hide, StorageGuard); P4 window work partly done (window, fullscreen takeover, show/hide). See README
-"Status". ✅ = verified on this machine.
+Status (2026-11-30): **P1–P3 done; P4 code-complete** (input modes, view-only overlay, ⌃⌥⌘I, agent
+indicator, resize menu items), pending a live QA pass with the VM's drive connected. See README "Status".
+✅ = verified on this machine.
 
 ---
 

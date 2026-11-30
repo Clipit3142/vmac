@@ -43,6 +43,7 @@ public struct HTTPResponse: Sendable {
             case .usage: return 400
             case .notFound: return 404
             case .wrongState: return 409
+            case .locked: return 423
             case .timeout: return 504
             default: return 500
             }
@@ -51,7 +52,7 @@ public struct HTTPResponse: Sendable {
     }
 
     static func reason(_ s: Int) -> String {
-        [200: "OK", 202: "Accepted", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
+        [200: "OK", 202: "Accepted", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
          409: "Conflict", 413: "Payload Too Large", 423: "Locked", 500: "Internal Server Error", 504: "Gateway Timeout"][s] ?? "Status"
     }
 
@@ -319,6 +320,7 @@ public struct HostStatus: Codable, Sendable {
     public var state: String            // starting | running | paused | stopping | suspending | stopped | error
     public var pausedReason: String?    // "user" | "storage: …"
     public var mode: String             // headless | window | fullscreen
+    public var inputMode: String        // shared | api | user
     public var windowVisible: Bool
     public var pid: Int32
     public var startedAt: Date
@@ -329,10 +331,10 @@ public struct HostStatus: Codable, Sendable {
     public var display: String
     public var storage: [DriveHealth]
 
-    public init(name: String, state: String, pausedReason: String?, mode: String, windowVisible: Bool, pid: Int32,
+    public init(name: String, state: String, pausedReason: String?, mode: String, inputMode: String, windowVisible: Bool, pid: Int32,
                 startedAt: Date, restoredFromSuspend: Bool, ip: String?, cpu: Int, memory: String, display: String,
                 storage: [DriveHealth]) {
-        self.name = name; self.state = state; self.pausedReason = pausedReason; self.mode = mode
+        self.name = name; self.state = state; self.pausedReason = pausedReason; self.mode = mode; self.inputMode = inputMode
         self.windowVisible = windowVisible; self.pid = pid; self.startedAt = startedAt
         self.restoredFromSuspend = restoredFromSuspend; self.ip = ip; self.cpu = cpu; self.memory = memory
         self.display = display; self.storage = storage
@@ -348,6 +350,11 @@ public struct PowerRequest: Codable, Sendable {
 public struct WindowRequest: Codable, Sendable {
     public var mode: WindowMode
     public init(mode: WindowMode) { self.mode = mode }
+}
+
+public struct InputModeRequest: Codable, Sendable {
+    public var mode: InputMode
+    public init(mode: InputMode) { self.mode = mode }
 }
 
 public struct OKReply: Codable, Sendable {

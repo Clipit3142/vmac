@@ -31,6 +31,8 @@ vmac restart                        # clean shutdown + start, same window mode
 vmac pause / vmac resume            # freeze the CPU in memory / continue
 vmac suspend                        # save full state to disk and quit; `vmac start` continues where it left off
 vmac view [--fullscreen] / vmac hide  # show or close the window of a running VM (it keeps running)
+vmac input-mode api                 # view-only for you (agent has control); `user` locks agents out; `shared` = both
+vmac start --view-only --window     # start watching without being able to bump anything (⌃⌥⌘I toggles)
 vmac logs -f                        # follow the host process log
 vmac reset                          # wipe back to the freshly created state
 vmac snapshot create before-test    # instant APFS snapshot (VM stopped)
@@ -57,15 +59,30 @@ curl -s --unix-socket ~/VMs/dev/.vmac/control.sock http://vmac/v1/window -d '{"m
 ```
 
 Endpoints so far: `GET /v1/status`, `POST /v1/power` (`stop`, `forceStop`, `pause`, `resume`, `suspend`),
-`POST /v1/window` (`headless`, `window`, `fullscreen`).
+`POST /v1/window` (`headless`, `window`, `fullscreen`), `POST /v1/input-mode` (`shared`, `api`, `user`).
+
+## Window
+
+| Key / menu | Effect |
+|---|---|
+| ⌃⌥⌘F | fullscreen takeover on/off (Dock and menu bar hidden, ⌘Tab etc. go to the VM) |
+| ⌃⌥⌘I | view-only on/off: your keyboard and mouse stop reaching the VM so you can watch an agent |
+| ⌘W | close the window, VM keeps running (`vmac view` brings it back) |
+| close button / ⌘Q | shut the VM down cleanly |
+| Input menu | Shared · View Only · Lock Agents Out |
+| View menu | Match Guest to Window Size · Restore Configured Resolution |
+
+While an agent sends input (P5), the window shows an orange border, an "agent" badge and a ghost cursor
+where it last clicked.
 
 ## Status
 
 Working: `doctor`, `storage`, `ipsw`, `create` (install + automatic admin account + region/settings + clean
 snapshot), `start` (background or `--foreground`, headless/window/fullscreen, resumes suspended VMs),
 `stop`, `restart`, `pause`, `resume`, `suspend`, `view`, `hide`, `status` (live), `list`, `info`, `logs`,
-`config`, `exec`, `ssh`, `snapshot`, `reset`, `delete`, the control socket and StorageGuard.
+`config`, `exec`, `ssh`, `snapshot`, `reset`, `delete`, the control socket, StorageGuard, input modes
+(`input-mode`, `start --view-only`, ⌃⌥⌘I) and the agent indicator (drawn; triggered by the P5 input API).
 
-Not yet: screenshot/click/typing API, MCP server and LLM skill, input modes and the agent indicator, guest
-agent over vsock, keyboard layouts other than U.S., data-disk formatting in the guest, the settings window
-(`vmac ui`), the vmac network router. See PLAN.md milestones P4–P10.
+Not yet: screenshot/click/typing API, MCP server and LLM skill, guest agent over vsock, keyboard layouts
+other than U.S., data-disk formatting in the guest, the settings window (`vmac ui`), the vmac network
+router. See PLAN.md milestones P5–P10.

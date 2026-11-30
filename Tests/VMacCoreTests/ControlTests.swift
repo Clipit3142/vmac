@@ -116,3 +116,30 @@ import Testing
         #expect(g.check { _ in ByteSize.gib(50).bytes }.count == 1)
     }
 }
+
+@Suite struct InputModeTests {
+    @Test func policy() {
+        #expect(InputMode.shared.userInputAllowed && InputMode.shared.apiInputAllowed)
+        #expect(!InputMode.api.userInputAllowed && InputMode.api.apiInputAllowed)
+        #expect(InputMode.user.userInputAllowed && !InputMode.user.apiInputAllowed)
+    }
+
+    @Test func lockedOutIsHTTP423AndRoundTrips() throws {
+        let r = HTTPResponse.error(VMacError(.locked, "locked out"))
+        #expect(r.status == 423)
+        let reply = ControlClient.Reply(status: r.status, body: r.body)
+        do { _ = try reply.check(); Issue.record("should throw") } catch let e as VMacError {
+            #expect(e.kind == .locked)
+            #expect(e.exitCode == 8)
+        }
+    }
+
+    @Test func requestDecodes() throws {
+        let raw = "POST /v1/input-mode HTTP/1.1\r\nContent-Length: 15\r\n\r\n{\"mode\":\"api\"}\n"
+        guard case .complete(let req) = HTTPParser.parseRequest(Data(raw.utf8)) else { Issue.record("not parsed"); return }
+        #expect(try req.json(InputModeRequest.self).mode == .api)
+        #expect(throws: VMacError.self) {
+            try HTTPRequest(method: "POST", path: "/", query: [:], headers: [:], body: Data(#"{"mode":"nobody"}"#.utf8)).json(InputModeRequest.self)
+        }
+    }
+}

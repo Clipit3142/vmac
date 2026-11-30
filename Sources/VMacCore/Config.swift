@@ -274,7 +274,26 @@ public struct GuestSpec: Codable, Sendable, Equatable {
 }
 
 public enum WindowMode: String, Codable, Sendable, CaseIterable { case headless, window, fullscreen }
-public enum InputMode: String, Codable, Sendable, CaseIterable { case shared, api, user }
+/// Who may send keyboard/mouse input to a running VM (PLAN.md §6, §9).
+public enum InputMode: String, Codable, Sendable, CaseIterable {
+    /// You (through the window) and agents (through the API) both can.
+    case shared
+    /// Only agents: the window is view-only for you, so you can watch without bumping anything.
+    case api
+    /// Only you: API input calls are refused (423 Locked); agents can still see the screen.
+    case user
+
+    public var userInputAllowed: Bool { self != .api }
+    public var apiInputAllowed: Bool { self != .user }
+
+    public var label: String {
+        switch self {
+        case .shared: "shared"
+        case .api: "view only (agent has control)"
+        case .user: "agent locked out"
+        }
+    }
+}
 
 public struct WindowSpec: Codable, Sendable, Equatable {
     public var `default`: WindowMode = .headless
