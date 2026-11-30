@@ -1,0 +1,113 @@
+import ArgumentParser
+import Foundation
+import VMacCore
+
+struct Create: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Create a new VM folder and install a clean macOS with a single 'admin' user.",
+        discussion: """
+        Makes <parent>/<name>/ holding the config, a random password (credentials.json) and keys.
+        Disk images go on the fastest drive in the storage pool (see `vmac storage list`).
+        Examples:
+          vmac create dev
+          vmac create big --memory 6G --disk 120G --display 2560x1600@144
+          vmac create tiny --disk 50G --drives ed256gb --locale it_IT --timezone Europe/Rome
+        """
+    )
+
+    @Argument(help: "VM name; also the folder name.") var name: String
+    @Option(name: .long, help: "Parent folder (default: current folder).") var `in`: String?
+
+    @Option(help: "CPU cores (capped; default: half the host, at least 2).") var cpu: Int?
+    @Option(help: "Memory, e.g. 4G (capped at host RAM − 2G).") var memory: ByteSize?
+    @Option(help: "Total disk size, e.g. 64G. Overflow beyond the fastest drive becomes data volumes.") var disk: ByteSize = .gib(64)
+    @Option(name: .customLong("data"), help: "Extra data disk SIZE[@DRIVE], repeatable.") var dataDisks: [String] = []
+    @Option(help: "Restrict to these drives (names or UUIDs, comma-separated).") var drives: String?
+    @Option(help: "Display WIDTHxHEIGHT[@PPI] or 'native'.") var display: Resolution?
+    @Option(help: "macOS installer: 'latest', a cached build, or a path to an .ipsw.") var macos = "latest"
+
+    @Option(help: "Password for 'admin' (default: random, saved in credentials.json).") var password: String?
+    @Option(help: "Full name for the account.") var fullName: String?
+    @Flag(help: "Let 'admin' use sudo without a password (opt-in).") var sudoNopasswd = false
+
+    @Option(help: "Locale, e.g. en_US, it_IT.") var locale: String?
+    @Option(help: "Preferred languages, comma-separated, e.g. en-US,it.") var language: String?
+    @Option(help: "Time zone, e.g. Europe/Rome, or 'auto' (same as this Mac).") var timezone: String?
+    @Option(help: "Keyboard layouts, comma-separated (default: U.S.).") var keyboardLayout: String?
+    @Option(help: "Units: metric or imperial.") var units: String?
+    @Option(help: "Guest host name (default: VM name).") var hostname: String?
+    @Option(help: "light or dark.") var appearance: String?
+    @Flag(help: "Skip automation-friendly guest defaults (autocorrect off, no sleep, …).") var noAutomationDefaults = false
+
+    @Option(help: "nat or none.") var network: NetworkMode = .nat
+    @Option(help: "Share a host folder: PATH[:rw] (read-only unless :rw), repeatable.") var share: [String] = []
+    @Flag(help: "No audio device.") var noAudio = false
+
+    @Option(help: "Lift a soft cap: cpu, memory, disk, display, non-apfs-disks. Repeatable.") var override: [String] = []
+    @Flag(help: "Keep the installer after creating (faster next create).") var keepIpsw = false
+    @Flag(help: "Show what would be created without creating anything.") var dryRun = false
+
+    @OptionGroup var globals: Globals
+
+    @MainActor
+    func run() async throws {
+        try await handle(json: globals.json) {
+            let parent = URL(fileURLWithPath: Paths.expandTilde(`in` ?? FileManager.default.currentDirectoryPath))
+            var req = Creator.Request(name: name, parent: parent)
+            req.ipsw = macos
+            req.cpu = cpu
+            req.memory = memory
+            req.disk = disk
+            req.data = try dataDisks.map(Self.parseData)
+            req.drives = drives?.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            req.display = display
+            req.password = password
+            req.fullName = fullName
+            req.sudoNoPassword = sudoNopasswd
+            var region = RegionSpec()
+            if let v = locale { region.locale = v }
+            if let v = language { region.languages = v.split(separator: ",").map(String.init) }
+            if let v = timezone { region.timezone = v }
+            if let v = keyboardLayout { region.keyboardLayouts = v.split(separator: ",").map(String.init) }
+            if let v = units { region.units = v }
+            region.hostname = hostname
+            req.region = region
+            req.appearance = appearance
+            req.automationDefaults = !noAutomationDefaults
+            req.network = network
+            req.shares = try share.map(Self.parseShare)
+            req.audio = !noAudio
+            req.keepIPSW = keepIpsw
+            req.dryRun = dryRun
+            for o in override { try req.overrides.enable(o) }
+
+            let started = Date()
+            let bundle = try await Creator(log: { Output.err($0) }).create(req)
+            guard !dryRun else { return }
+            let mins = Int(Date().timeIntervalSince(started) / 60)
+            if globals.json {
+                Output.json(["path": bundle.root.path, "name": name])
+            } else {
+                print("""
+                created \(name) in \(mins) min: \(bundle.root.path)
+                  user: admin   password: see \(bundle.credentialsURL.lastPathComponent)
+                  start it:  vmac start --vm \(bundle.root.path) --window
+                """)
+            }
+        }
+    }
+
+    static func parseData(_ s: String) throws -> DiskSpec {
+        let parts = s.split(separator: "@", maxSplits: 1).map(String.init)
+        guard let size = ByteSize(parsing: parts[0]) else { throw VMacError(.usage, "bad data disk '\(s)' (use SIZE[@DRIVE], e.g. 200G@ed256gb)") }
+        return DiskSpec(size: size, drive: parts.count > 1 ? parts[1] : "auto", label: "VMac Data")
+    }
+
+    static func parseShare(_ s: String) throws -> ShareSpec {
+        var path = s, rw = false
+        if s.hasSuffix(":rw") { path = String(s.dropLast(3)); rw = true } else if s.hasSuffix(":ro") { path = String(s.dropLast(3)) }
+        let expanded = Paths.expandTilde(path)
+        guard FileManager.default.fileExists(atPath: expanded) else { throw VMacError(.usage, "share path doesn't exist: \(expanded)") }
+        return ShareSpec(host: expanded, name: URL(fileURLWithPath: expanded).lastPathComponent, readOnly: !rw)
+    }
+}

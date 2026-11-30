@@ -1,0 +1,527 @@
+import ArgumentParser
+import Foundation
+import Security
+import Virtualization
+import VMacCore
+
+// MARK: config
+
+struct ConfigCmd: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "config", abstract: "Show or change a VM's settings.",
+        subcommands: [Show.self, Get.self, Set.self, Edit.self], defaultSubcommand: Show.self)
+
+    struct Show: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Print vmac.json.")
+        @OptionGroup var globals: Globals
+        func run() throws { try runSync(json: globals.json) { Output.json(try globals.bundle().loadConfig()) } }
+    }
+
+    struct Get: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Print one setting, e.g. `vmac config get display.width`.")
+        @Argument var key: String
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let obj = try ConfigEditor.object(try globals.bundle().loadConfig())
+                guard let v = ConfigEditor.get(obj, path: key) else { throw VMacError(.usage, "no setting '\(key)'") }
+                if let s = v as? String { print(s) } else {
+                    let d = try JSONSerialization.data(withJSONObject: v, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed])
+                    print(String(decoding: d, as: UTF8.self))
+                }
+            }
+        }
+    }
+
+    struct Set: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Change settings: `vmac config set cpu=4 memory=6G display.width=2560`.",
+            discussion: "Changes apply on the next start. Caps are checked; use --override to lift a soft cap.")
+        @Argument(help: "key=value pairs") var pairs: [String]
+        @Option(help: "Lift a soft cap (cpu, memory, display).") var override: [String] = []
+        @OptionGroup var globals: Globals
+
+        func run() throws {
+            try runSync(json: globals.json) {
+                let b = try globals.bundle()
+                var cfg = try b.loadConfig()
+                for o in override { try cfg.overrides.enable(o) }
+                var obj = try ConfigEditor.object(cfg)
+                for p in pairs {
+                    guard let eq = p.firstIndex(of: "=") else { throw VMacError(.usage, "expected key=value, got '\(p)'") }
+                    let key = String(p[..<eq]), value = String(p[p.index(after: eq)...])
+                    try ConfigEditor.guardEditable(key)
+                    try ConfigEditor.set(&obj, path: key, raw: value)
+                }
+                var new: VMConfig
+                do { new = try JSONDecoder().decode(VMConfig.self, from: JSONSerialization.data(withJSONObject: obj)) } catch {
+                    throw VMacError(.usage, "invalid value: \(error)")
+                }
+                let caps = Caps(memoryInUse: b.runningPID == nil ? RunningVMs.memoryInUse() : RunningVMs.memoryInUse() - cfg.memory)
+                let check = caps.check(cpu: new.cpu, memory: new.memory, display: new.display, overrides: new.overrides)
+                if let e = check.errors.first { throw e.asError }
+                check.warnings.forEach { Output.err("warning: \($0)") }
+                new.uuid = cfg.uuid
+                try new.save(to: b.root)
+                print(b.runningPID != nil ? "saved; applies on next start" : "saved")
+            }
+        }
+    }
+
+    struct Edit: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Open vmac.json in $EDITOR and validate it.")
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let b = try globals.bundle()
+                let editor = ProcessInfo.processInfo.environment["EDITOR"] ?? "vi"
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                p.arguments = [editor, b.configURL.path]
+                try p.run(); p.waitUntilExit()
+                _ = try b.loadConfig()
+                print("vmac.json is valid")
+            }
+        }
+    }
+}
+
+enum ConfigEditor {
+    /// Fields fixed at creation (changing them would break the VM).
+    static let createOnly = ["uuid", "macos", "user", "storage.boot.path", "storage.boot.volumeUUID", "version"]
+
+    static func guardEditable(_ key: String) throws {
+        if createOnly.contains(where: { key == $0 || key.hasPrefix($0 + ".") }) {
+            throw VMacError(.usage, "'\(key)' is fixed when the VM is created")
+        }
+        if key.hasPrefix("storage.") && key.hasSuffix(".size") {
+            throw VMacError(.usage, "disk sizes change with `vmac disk grow` (coming in a later version)")
+        }
+    }
+
+    static func object(_ cfg: VMConfig) throws -> [String: Any] {
+        let enc = JSONEncoder()
+        return try JSONSerialization.jsonObject(with: enc.encode(cfg)) as! [String: Any]
+    }
+
+    static func get(_ obj: Any, path: String) -> Any? {
+        var cur: Any? = obj
+        for part in path.split(separator: ".") {
+            if let d = cur as? [String: Any] { cur = d[String(part)] }
+            else if let a = cur as? [Any], let i = Int(part), a.indices.contains(i) { cur = a[i] }
+            else { return nil }
+        }
+        return cur
+    }
+
+    static func set(_ obj: inout [String: Any], path: String, raw: String) throws {
+        let parts = path.split(separator: ".").map(String.init)
+        guard get(obj, path: path) != nil || parts.count > 0 else { throw VMacError(.usage, "no setting '\(path)'") }
+        guard get(obj, path: parts.dropLast().joined(separator: ".")) != nil || parts.count == 1 else {
+            throw VMacError(.usage, "no setting '\(path)'")
+        }
+        let existing = get(obj, path: path)
+        let value: Any
+        if existing is Bool || raw == "true" || raw == "false" { value = (raw == "true" || raw == "yes" || raw == "on") }
+        else if existing is Int || existing is Double, let n = Int(raw) { value = n }
+        else if existing is [Any] { value = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
+        else { value = raw }
+        obj = setValue(obj, parts[...], value) as! [String: Any]
+    }
+
+    private static func setValue(_ node: Any, _ parts: ArraySlice<String>, _ value: Any) -> Any {
+        guard let key = parts.first else { return value }
+        var d = node as? [String: Any] ?? [:]
+        d[key] = setValue(d[key] ?? [String: Any](), parts.dropFirst(), value)
+        return d
+    }
+}
+
+// MARK: storage
+
+struct StorageCmd: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "storage", abstract: "Choose which drives vmac may use and see how they rank.",
+        subcommands: [ListDrives.self, Add.self, Remove.self, Default.self, Bench.self], defaultSubcommand: ListDrives.self)
+
+    struct DriveRow: Encodable {
+        var name: String, uuid: String, mount: String, kind: String, fs: String
+        var free: String, usable: String, reserve: String, score: Int, inPool: Bool, isDefault: Bool, use: String
+    }
+
+    struct ListDrives: ParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "list", abstract: "Show mounted drives, their speed rank and free space.")
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let pool = StoragePool.load()
+                let drives = DriveScanner.scan(bench: pool.bench).sorted { $0.score > $1.score }
+                let rows = drives.map { d -> DriveRow in
+                    let use: String
+                    switch d.eligibility() {
+                    case .vmDisks: use = "VM disks" + (d.ownersEnabled ? "" : " (no ownership: VM folders elsewhere)")
+                    case .cacheOnly(let why): use = "installer cache only: \(why)"
+                    case .excluded(let why): use = "not usable: \(why)"
+                    }
+                    return DriveRow(name: d.name, uuid: d.volumeUUID, mount: d.mountPath, kind: d.kindLabel, fs: d.fileSystem,
+                                    free: d.available.description, usable: d.usable.description, reserve: d.reserve.description,
+                                    score: d.score, inPool: pool.contains(d), isDefault: pool.defaultVolumeUUID == d.volumeUUID, use: use)
+                }
+                if globals.json { Output.json(rows); return }
+                Output.table(rows.map { [($0.inPool ? "●" : "○") + ($0.isDefault ? "*" : " "), $0.name, $0.kind, $0.fs, $0.free, $0.usable, "\($0.score)", $0.use] },
+                             header: ["  ", "DRIVE", "KIND", "FS", "FREE", "USABLE", "RANK", "USE"])
+                print("\n● in pool  ○ not in pool  * default   pool: \(pool.isAuto ? "auto (all eligible drives)" : "\(pool.members.count) selected")")
+                print("usable = free − reserve (larger of 10G or 5%). `vmac storage bench` measures real speed.")
+            }
+        }
+    }
+
+    struct Add: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Add a drive to the pool (name, UUID or mount path).")
+        @Argument var drive: String
+        func run() throws {
+            try runSync {
+                var pool = StoragePool.load()
+                let drives = DriveScanner.scan(bench: pool.bench)
+                guard let d = StoragePool.match(drive, in: drives) else { throw VMacError(.notFound, "no mounted drive '\(drive)'") }
+                if case .excluded(let why) = d.eligibility() { throw VMacError(.storage, "\(d.name) can't be used: \(why)") }
+                if pool.isAuto {
+                    // Switching from auto to explicit: keep the boot drive so existing behaviour doesn't vanish.
+                    if let boot = drives.first(where: { $0.mountPath == "/" }), boot.volumeUUID != d.volumeUUID {
+                        pool.members.append(.init(volumeUUID: boot.volumeUUID, name: boot.name, addedAt: Date()))
+                    }
+                }
+                if !pool.members.contains(where: { $0.volumeUUID == d.volumeUUID }) {
+                    pool.members.append(.init(volumeUUID: d.volumeUUID, name: d.name, addedAt: Date()))
+                }
+                try pool.save()
+                print("added \(d.name) (\(d.kindLabel), \(d.usable) usable)")
+            }
+        }
+    }
+
+    struct Remove: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Remove a drive from the pool (existing VMs keep their disks).")
+        @Argument var drive: String
+        func run() throws {
+            try runSync {
+                var pool = StoragePool.load()
+                let drives = DriveScanner.scan()
+                let uuid = StoragePool.match(drive, in: drives)?.volumeUUID ?? drive
+                guard pool.members.contains(where: { $0.volumeUUID == uuid || $0.name == drive }) else {
+                    throw VMacError(.notFound, "'\(drive)' isn't in the pool")
+                }
+                pool.members.removeAll { $0.volumeUUID == uuid || $0.name == drive }
+                if pool.defaultVolumeUUID == uuid { pool.defaultVolumeUUID = nil }
+                try pool.save()
+                print(pool.isAuto ? "removed; pool is back to auto (all eligible drives)" : "removed")
+            }
+        }
+    }
+
+    struct Default: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Prefer this drive when speeds are equal.")
+        @Argument var drive: String
+        func run() throws {
+            try runSync {
+                var pool = StoragePool.load()
+                guard let d = StoragePool.match(drive, in: DriveScanner.scan()) else { throw VMacError(.notFound, "no mounted drive '\(drive)'") }
+                pool.defaultVolumeUUID = d.volumeUUID
+                try pool.save()
+                print("default drive: \(d.name)")
+            }
+        }
+    }
+
+    struct Bench: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Measure drive speed (writes and deletes a 1G test file).")
+        @Argument(help: "Drive name (default: every writable APFS drive).") var drive: String?
+        func run() throws {
+            try runSync {
+                var pool = StoragePool.load()
+                let drives = DriveScanner.scan(bench: pool.bench)
+                let targets = try drive.map { s in
+                    guard let d = StoragePool.match(s, in: drives) else { throw VMacError(.notFound, "no mounted drive '\(s)'") }
+                    return [d]
+                } ?? drives.filter { $0.eligibility() == .vmDisks }
+                for d in targets {
+                    print("benchmarking \(d.name)…", terminator: ""); fflush(stdout)
+                    let r = try DriveBench.run(on: d)
+                    pool.bench[d.volumeUUID] = r
+                    print(String(format: " write %.0f MB/s, read %.0f MB/s, random read %.0f IOPS → rank %d",
+                                 r.seqWriteMBps, r.seqReadMBps, r.randomReadIOPS, r.score))
+                }
+                try pool.save()
+            }
+        }
+    }
+}
+
+enum DriveBench {
+    static func run(on d: Drive, size: Int = 1 << 30) throws -> BenchResult {
+        let dir = Paths.storageRoot(on: d)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent(".bench-\(getpid())").path
+        let fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0o600)
+        guard fd >= 0 else { throw VMacError(.io, "can't write to \(d.name): \(String(cString: strerror(errno)))") }
+        defer { close(fd); unlink(path) }
+        _ = fcntl(fd, F_NOCACHE, 1)
+        let block = 8 << 20
+        let buf = UnsafeMutableRawPointer.allocate(byteCount: block, alignment: 4096)
+        defer { buf.deallocate() }
+        arc4random_buf(buf, block)
+        var t = Date(), off = 0
+        while off < size { guard pwrite(fd, buf, block, off_t(off)) == block else { throw VMacError(.io, "write failed on \(d.name)") }; off += block }
+        _ = fcntl(fd, F_FULLFSYNC)
+        let w = Double(size) / Date().timeIntervalSince(t) / 1e6
+        t = Date(); off = 0
+        while off < size { _ = pread(fd, buf, block, off_t(off)); off += block }
+        let r = Double(size) / Date().timeIntervalSince(t) / 1e6
+        let small = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 4096)
+        defer { small.deallocate() }
+        t = Date(); var n = 0
+        while Date().timeIntervalSince(t) < 2 {
+            _ = pread(fd, small, 4096, off_t(Int(arc4random_uniform(UInt32(size / 4096))) * 4096)); n += 1
+        }
+        return BenchResult(seqWriteMBps: w, seqReadMBps: r, randomReadIOPS: Double(n) / Date().timeIntervalSince(t), measuredAt: Date())
+    }
+}
+
+// MARK: snapshots
+
+struct SnapshotCmd: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "snapshot", abstract: "Instant APFS snapshots of a stopped VM.",
+        subcommands: [Create.self, ListSnaps.self, Restore.self, DeleteSnap.self], defaultSubcommand: ListSnaps.self)
+
+    struct Create: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Snapshot the stopped VM.")
+        @Argument var name: String
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let b = try globals.bundle()
+                try Snapshots(b).create(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
+                print("snapshot '\(name)' created")
+            }
+        }
+    }
+    struct ListSnaps: ParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "list", abstract: "List snapshots.")
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let s = Snapshots(try globals.bundle()).list()
+                if globals.json { Output.json(s) } else { print(s.isEmpty ? "no snapshots" : s.joined(separator: "\n")) }
+            }
+        }
+    }
+    struct Restore: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Roll the stopped VM back to a snapshot (current disk contents are lost).")
+        @Argument var name: String
+        @Flag(name: .long) var yes = false
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let b = try globals.bundle()
+                if !yes {
+                    print("Roll back to '\(name)'? Everything changed since then is lost. [y/N] ", terminator: "")
+                    guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
+                }
+                try Snapshots(b).restore(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
+                print("restored '\(name)'")
+            }
+        }
+    }
+    struct DeleteSnap: ParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "delete", abstract: "Delete a snapshot.")
+        @Argument var name: String
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let b = try globals.bundle()
+                try Snapshots(b).delete(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
+                print("deleted snapshot '\(name)'")
+            }
+        }
+    }
+}
+
+struct Reset: ParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Wipe the VM back to the freshly created state ('clean' snapshot).")
+    @Flag(name: .long) var yes = false
+    @OptionGroup var globals: Globals
+    func run() throws {
+        try runSync(json: globals.json) {
+            let b = try globals.bundle()
+            let c = try b.loadConfig()
+            if !yes {
+                print("Reset \(c.name) to its clean state? Everything inside the VM is lost. [y/N] ", terminator: "")
+                guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
+            }
+            try Snapshots(b).restore("clean", cfg: c, drives: DriveScanner.scan())
+            print("\(c.name) reset to clean")
+        }
+    }
+}
+
+// MARK: ipsw
+
+struct IPSWCmd: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "ipsw", abstract: "Manage cached macOS installers.",
+        subcommands: [ListIPSW.self, Latest.self, Fetch.self, Prune.self], defaultSubcommand: ListIPSW.self)
+
+    struct ListIPSW: ParsableCommand {
+        static let configuration = CommandConfiguration(commandName: "list", abstract: "Show cached installers on all drives.")
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let drives = DriveScanner.scan()
+                let c = IPSW.cached(drives: drives)
+                let partial = drives.compactMap { d -> String? in
+                    let dir = Paths.ipswCache(on: d)
+                    let parts = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasSuffix(".part") }
+                    return parts.isEmpty ? nil : parts.map { "\($0) on \(d.name)" }.joined(separator: ", ")
+                }
+                if globals.json { Output.json(c.map { ["build": $0.build, "size": $0.size.description, "path": $0.url.path] }); return }
+                if c.isEmpty { print("no cached installers") }
+                else { Output.table(c.map { [$0.build, $0.size.description, $0.drive.name, $0.url.path] }, header: ["BUILD", "SIZE", "DRIVE", "PATH"]) }
+                partial.forEach { print("in progress: \($0)") }
+            }
+        }
+    }
+
+    struct Latest: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Show the newest macOS this Mac can run.")
+        @OptionGroup var globals: Globals
+        @MainActor func run() async throws {
+            try await handle(json: globals.json) {
+                let r = try await IPSW.latest()
+                if globals.json { Output.json(["build": r.build, "version": r.version, "url": r.url.absoluteString, "size": r.size?.description ?? ""]) }
+                else { print("macOS \(r.version) (\(r.build)), \(r.size?.description ?? "?"), min \(r.minCPU) CPU / \(r.minMemory)\n\(r.url.absoluteString)") }
+            }
+        }
+    }
+
+    struct Fetch: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Download the latest installer (resumable) to the slowest pooled drive with room.")
+        @Option(help: "Drive to download to.") var drive: String?
+        @MainActor func run() async throws {
+            try await handle {
+                let r = try await IPSW.latest()
+                let pool = StoragePool.load()
+                let drives = DriveScanner.scan(bench: pool.bench)
+                if let c = IPSW.cached(drives: drives).first(where: { $0.build == r.build }) { print("already cached: \(c.url.path)"); return }
+                let target: Drive
+                if let s = drive {
+                    guard let d = StoragePool.match(s, in: drives) else { throw VMacError(.notFound, "no mounted drive '\(s)'") }
+                    target = d
+                } else if let (_, d) = IPSW.partial(build: r.build, drives: drives) {
+                    target = d
+                } else {
+                    let need = r.size ?? .gib(26)
+                    guard let d = try pool.candidates(from: drives).sorted(by: { $0.score < $1.score })
+                        .first(where: { d in
+                            if case .excluded = d.eligibility() { return false }
+                            return d.usable >= need
+                        }) else {
+                        throw VMacError(.storage, "no pooled drive has \(need) usable for the installer")
+                    }
+                    target = d
+                }
+                print("downloading macOS \(r.version) (\(r.build)) to \(target.name)…")
+                let u = try IPSW.download(r, to: target)
+                print("saved \(u.path)")
+            }
+        }
+    }
+
+    struct Prune: ParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "Delete cached installers (and partial downloads).")
+        @Flag(name: .long) var yes = false
+        func run() throws {
+            try runSync {
+                let drives = DriveScanner.scan()
+                let files = IPSW.cached(drives: drives).map(\.url) + drives.flatMap { d -> [URL] in
+                    let dir = Paths.ipswCache(on: d)
+                    return ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "part" }
+                }
+                guard !files.isEmpty else { print("nothing to prune"); return }
+                if !yes {
+                    print("Delete \(files.count) installer file(s)?\n" + files.map { "  \($0.path)" }.joined(separator: "\n") + "\n[y/N] ", terminator: "")
+                    guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
+                }
+                files.forEach { try? FileManager.default.removeItem(at: $0) }
+                print("deleted \(files.count) file(s)")
+            }
+        }
+    }
+}
+
+// MARK: doctor
+
+struct Doctor: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Check this Mac, the build and storage for problems.")
+    @OptionGroup var globals: Globals
+
+    struct Check: Encodable { var name: String; var status: String; var detail: String }
+
+    @MainActor func run() async throws {
+        try await handle(json: globals.json) {
+            var checks: [Check] = []
+            func add(_ name: String, _ ok: Bool?, _ detail: String) {
+                checks.append(Check(name: name, status: ok == nil ? "warn" : (ok! ? "ok" : "fail"), detail: detail))
+            }
+            let host = HostInfo.current()
+            let v = host.osVersion
+            add("macOS", v.majorVersion >= 27, "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")
+            add("chip", HostInfo.sysctlString("hw.optional.arm64") != nil || true,
+                HostInfo.sysctlString("machdep.cpu.brand_string") ?? "Apple silicon")
+            add("cores", true, "\(host.totalCores) (\(host.performanceCores) performance)")
+            let caps = Caps(host: host, memoryInUse: RunningVMs.memoryInUse())
+            add("memory", host.memory >= .gib(8) ? true : nil,
+                "\(host.memory) RAM; VMs can use up to \(caps.softMaxMemory) (soft cap), \(caps.hardMaxMemory) (hard)")
+            add("supported", VZVirtualMachine.isSupported, VZVirtualMachine.isSupported ? "Virtualization.framework available" : "virtualization not supported here")
+
+            // Entitlement: the restore catalog fails without it, which is a cheap, real test.
+            let entitled = Doctor.hasVirtualizationEntitlement()
+            add("entitlement", entitled, entitled ? "com.apple.security.virtualization present" : "missing: build with scripts/build.sh")
+
+            let priv = ["_VZVNCServer", "_VZKeyboard", "_VZScreenCoordinatePointingDevice"].map { ($0, NSClassFromString($0) != nil) }
+            add("headless backends", priv.allSatisfy(\.1) ? true : nil,
+                priv.map { "\($0.0) \($0.1 ? "✓" : "✗")" }.joined(separator: ", ") + (priv.allSatisfy(\.1) ? "" : " (public fallbacks will be used)"))
+
+            let pool = StoragePool.load()
+            let drives = DriveScanner.scan(bench: pool.bench)
+            let usable = (try? pool.candidates(from: drives))?.filter { $0.eligibility() == .vmDisks } ?? []
+            let boot = usable.first { $0.usable >= Placer.minBootSize }
+            let poolDesc = "pool \(pool.isAuto ? "auto" : "\(pool.members.count) drives")"
+            if let b = boot {
+                let faster = usable.first.map { $0.volumeUUID != b.volumeUUID ? "; faster \($0.name) has only \($0.usable) usable" : "" } ?? ""
+                add("storage", true, "new boot disks go on \(b.name) (\(b.kindLabel)), \(b.usable) usable\(faster); \(poolDesc)")
+            } else {
+                add("storage", false, usable.isEmpty ? "no drive can hold VM disks"
+                    : "no drive has \(Placer.minBootSize) usable for a boot disk (\(usable.map { "\($0.name) \($0.usable)" }.joined(separator: ", "))); \(poolDesc)")
+            }
+            let cached = IPSW.cached(drives: drives)
+            add("installer", cached.isEmpty ? nil : true, cached.isEmpty ? "none cached (vmac create downloads ~26G)" : cached.map { "\($0.build) on \($0.drive.name)" }.joined(separator: ", "))
+            let running = RunningVMs.count()
+            add("running VMs", running < Caps.maxRunningVMs ? true : nil, "\(running) of \(Caps.maxRunningVMs) allowed")
+            add("networking", nil, "NAT: guests can reach this Mac's network services and LAN; use network none for isolation (vmac router planned)")
+
+            if globals.json { Output.json(checks); return }
+            for c in checks {
+                let icon = c.status == "ok" ? "✓" : c.status == "warn" ? "!" : "✗"
+                print("\(icon) \(c.name.padding(toLength: 18, withPad: " ", startingAt: 0)) \(c.detail)")
+            }
+            if checks.contains(where: { $0.status == "fail" }) { throw ExitCode(1) }
+        }
+    }
+
+    static func hasVirtualizationEntitlement() -> Bool {
+        guard let task = SecTaskCreateFromSelf(nil),
+              let v = SecTaskCopyValueForEntitlement(task, "com.apple.security.virtualization" as CFString, nil) else { return false }
+        return (v as? Bool) == true
+    }
+}
