@@ -6,7 +6,8 @@ storage, and a local automation API plus an MCP server so LLM agents can see and
 
 Status (2026-11-30): **P1–P4 done** (QA'd by the user; follow-ups: ⌃⌥⌘ host shortcuts, external-monitor
 takeover, faster `stop` after a drive loss); **P5 done** (screen/input API, OCR, typing, `cp`, `clipboard`, `exec --gui`, quick wins
-R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10.
+R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10. **P6 done** (`vmac mcp`,
+`llm install`, strict scope; findings in §12).
 ✅ = verified on this machine.
 
 ---
@@ -429,6 +430,21 @@ and needs no download.
   act → verify loop, coordinate rules, prefer `run_command` over clicking, shortcut cheat-sheet, recovery
   steps, scope/safety rules), a `CLAUDE.md`/`AGENTS.md` pointer, and `.mcp.json`. `--global` installs the
   skill in `~/.claude/skills/vmac`, but scope still limits it to VMs below the agent's folder.
+- **P6 findings:**
+  - `vmac mcp` is in-process (no extra target): newline-delimited JSON-RPC, protocol 2025-06-18 (also
+    accepts 2025-03-26 / 2024-11-05), tools only. Requests run concurrently; `notifications/cancelled`
+    cancels the task. Tool failures are results with `isError` (message + hint), not JSON-RPC errors.
+  - stdout is the protocol: the server dups it to a private fd and points fd 1 at stderr, so shared CLI
+    code that prints (e.g. `HostLauncher.launch`) can't corrupt the stream.
+  - 20 tools; `set_display` and `batch` left out for now (the CLI/socket have batch). `vm_start` never
+    opens fullscreen on the user's screen (fullscreen config → window).
+  - Typing: several clipboard pastes in one `type` raced on a busy guest (all came out as the last
+    piece). Any text with untypeable characters is now pasted whole, once.
+  - `Shell.run(timeout:)`: an ssh ControlMaster keeps the client's pipes open until the remote command
+    ends, so after a timeout we stop waiting for them (2 s timeout now returns in ~2.5 s, not 5+).
+  - Strict scope is applied after every lookup path (selector, `$VMAC_VM`, cwd, search below), so a cwd
+    outside `VMAC_SCOPE_ROOT` can't open a way out.
+  - Skill front matter: the description must be quoted (it contains ": ").
 
 ---
 
@@ -563,7 +579,7 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P3 | Host process + lifecycle + StorageGuard | VM survives terminal close; guard pauses on low space |
 | P4 | Window, fullscreen takeover, input modes, activity indicator | manual QA checklist |
 | P5 ✅ | Screen/input API, OCR, typing, exec/files/clipboard | TextEdit driven live through the CLI (typing, chords, drag-select, copy, scroll) |
-| P6 | MCP, skill, `llm install`, strict scope | Claude Code completes a task in the VM using only the skill |
+| P6 ✅ | MCP, skill, `llm install`, strict scope | Claude Code completes a task in the VM using only the skill (Sonnet, Bash blocked: Calculator 1234×5678 → 7,006,652 in 28 s) |
 | P7 | Performance (§12b): profiles, stop = suspend, lean guest, `disk move`, balloon, `perf` | every lever measured before/after; cold start and resume faster than baseline |
 | P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` |
 | P9 | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | — |

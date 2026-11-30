@@ -25,6 +25,8 @@ public enum Paths {
     }
 
     public static func expandTilde(_ p: String) -> String { (p as NSString).expandingTildeInPath }
+    /// The reverse, for display: /Users/me/x → ~/x.
+    public static func tildify(_ p: String) -> String { (p as NSString).abbreviatingWithTildeInPath }
 }
 
 /// The files that make up one VM folder (PLAN.md §3.1).

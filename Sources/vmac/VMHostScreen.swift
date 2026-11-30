@@ -397,7 +397,16 @@ extension VMHost {
         guard !r.text.isEmpty else { return }
         try admitAPIInput(at: nil)
         let delay = Duration.milliseconds(max(0, min(1000, r.delayMs ?? 15)))
-        for step in keyLayout.plan(r.text) {
+        let plan = keyLayout.plan(r.text)
+        // Anything the keyboard can't type → paste the whole text at once. Several pastes in a row race: a
+        // busy guest handles the queued ⌘Vs after the clipboard already holds the last piece (P6 QA:
+        // "— ü ï ✓" all came out as "✓").
+        if plan.contains(where: { if case .paste = $0 { return true }; return false }) {
+            try await paste(r.text)
+            overlay?.noteAgentActivity(at: nil)
+            return
+        }
+        for step in plan {
             switch step {
             case .stroke(let s):
                 try await press(KeyChord(modifiers: s.modifiers, keyCode: s.keyCode))
@@ -420,7 +429,7 @@ extension VMHost {
         guard set?.status == 0 else { throw VMacError(.guestUnreachable, "couldn't set the guest clipboard: \(set?.stderr ?? "SSH failed")") }
         let v = keyLayout.stroke(for: "v") ?? KeyLayout.usDefault.stroke(for: "v")!   // the US table always has "v"
         try await press(KeyChord(modifiers: [.command], keyCode: v.keyCode))
-        try await Task.sleep(for: .milliseconds(400))   // let the app paste before the next clipboard change
+        try await Task.sleep(for: .milliseconds(600))   // let the app paste before the next clipboard change
     }
 
     func guestSSH() -> GuestSSH? {

@@ -21,6 +21,14 @@ public struct Discovery: Sendable {
     }
 
     public func resolve(_ selector: String?, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> VMBundle {
+        // Whatever path found it (selector, $VMAC_VM, cwd, search below), strict scope gets the last word:
+        // a cwd outside the scope root must not open a way out.
+        let b = try find(selector, environment: environment)
+        try checkScope(b)
+        return b
+    }
+
+    func find(_ selector: String?, environment: [String: String]) throws -> VMBundle {
         if let s = selector ?? environment["VMAC_VM"], !s.isEmpty {
             return try resolveSelector(s)
         }

@@ -48,12 +48,24 @@ public struct Credentials: Codable, Sendable {
     }
 }
 
+/// Thread-safe holder for pipe output read on another thread.
+final class DataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    func set(_ d: Data) { lock.withLock { data = d } }
+    func get() -> Data { lock.withLock { data } }
+}
+
 /// Minimal subprocess helper.
 public enum Shell {
-    public struct Result: Sendable { public var status: Int32; public var stdout: String; public var stderr: String }
+    public struct Result: Sendable {
+        public var status: Int32; public var stdout: String; public var stderr: String
+        /// True when `run(timeout:)` had to terminate the process.
+        public var timedOut = false
+    }
 
     @discardableResult
-    public static func run(_ exe: String, _ args: [String], environment: [String: String]? = nil, input: Data? = nil) throws -> Result {
+    public static func run(_ exe: String, _ args: [String], environment: [String: String]? = nil, input: Data? = nil, timeout: TimeInterval? = nil) throws -> Result {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
@@ -63,16 +75,23 @@ public enum Shell {
         let inPipe = input.map { _ in Pipe() }
         if let ip = inPipe { p.standardInput = ip } else { p.standardInput = FileHandle.nullDevice }
         try p.run()
+        nonisolated(unsafe) var timedOut = false
+        let killer = DispatchWorkItem { if p.isRunning { timedOut = true; p.terminate() } }
+        if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer) }
+        defer { killer.cancel() }
         if let ip = inPipe, let data = input { ip.fileHandleForWriting.write(data); try? ip.fileHandleForWriting.close() }
         // Read both pipes concurrently so a chatty child can't deadlock on a full buffer.
+        let outBox = DataBox(), errBox = DataBox()
         let group = DispatchGroup()
-        nonisolated(unsafe) var outData = Data(), errData = Data()
-        group.enter(); DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        group.enter(); DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        group.wait()
+        group.enter(); DispatchQueue.global().async { outBox.set(out.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+        group.enter(); DispatchQueue.global().async { errBox.set(err.fileHandleForReading.readDataToEndOfFile()); group.leave() }
         p.waitUntilExit()
+        // After a timeout, don't wait for the pipes: an ssh ControlMaster holds them open until the remote
+        // command ends, however long that takes. Output of a timed-out command may be lost.
+        if timedOut { _ = group.wait(timeout: .now() + 0.5) } else { group.wait() }
+        let outData = outBox.get(), errData = errBox.get()
         return Result(status: p.terminationStatus,
                       stdout: String(decoding: outData, as: UTF8.self),
-                      stderr: String(decoding: errData, as: UTF8.self))
+                      stderr: String(decoding: errData, as: UTF8.self), timedOut: timedOut)
     }
 }

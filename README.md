@@ -75,6 +75,24 @@ with a warning. Apple's hard limits (host RAM, 1 display, 2 running macOS VMs) c
 While a VM runs, StorageGuard checks its drives every 10 seconds: below 2G free (or if a drive is
 unplugged) the VM is paused so its disk can't be corrupted, and it resumes by itself once there's 4G free.
 
+### LLM agents (MCP and skill)
+
+```sh
+cd ~/VMs               # the folder you open Claude Code in: the VM folder or a project above it
+vmac llm install       # .claude/skills/vmac/SKILL.md + .mcp.json (+ a pointer in existing CLAUDE.md/AGENTS.md)
+```
+
+Claude Code then asks once to approve the `vmac` server and can see and drive the VM: `vm_list`,
+`vm_status`, `vm_start`, `vm_stop`, `screenshot` (image), `screen_text`, `find_text`, `wait_for`, `click`,
+`move`, `drag`, `scroll`, `type_text`, `press_keys`, `run_command`, `read_file`, `write_file`, `open`,
+`clipboard_get`, `clipboard_set`. Coordinates are pixels of the screenshots the tools return.
+
+- Scope is strict: `vmac mcp` only reaches VMs at or below the folder it starts in, never registry names.
+- Other MCP clients: command `vmac`, args `["mcp"]`, working directory = the project.
+- `vmac llm prompt` prints the agent guide for agents without skills; `--global` installs the skill in
+  `~/.claude/skills`; `vmac llm uninstall` removes what install wrote (`--skill`, `--mcp`, `--claude-md`,
+  `--agents-md` pick parts for both).
+
 ## Control socket
 
 Each running VM serves HTTP/JSON on `<vm>/.vmac/control.sock` (owner-only; reaching the file is the
@@ -148,8 +166,9 @@ snapshot), `start` (background or `--foreground`, headless/window/fullscreen, re
 `stop`, `restart`, `pause`, `resume`, `suspend`, `view`, `hide`, `status` (live), `list`, `info`, `logs`,
 `config` (incl. `apply`), `exec` (incl. `--gui`), `ssh`, `cp`, `clipboard`, `snapshot`, `reset`, `delete`,
 the control socket, StorageGuard, input modes (`input-mode`, `start --view-only`, ⌃⌥⌘I), the agent
-indicator, and the screen/input API (`screen`, `input`, `start --wait/--timing`; P5).
+indicator, the screen/input API (`screen`, `input`, `start --wait/--timing`; P5), and the MCP server and
+skill (`mcp`, `llm install|uninstall|prompt`; P6).
 
-Not yet: MCP server and LLM skill (P6), the performance settings (P7, §12b), the settings window (`vmac
+Not yet: the performance settings (P7, §12b), the settings window (`vmac
 ui`, P8), guest agent over vsock, keyboard layouts other than U.S., data-disk formatting in the guest, the
 vmac network router. See PLAN.md milestones.

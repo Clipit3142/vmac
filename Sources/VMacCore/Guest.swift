@@ -77,12 +77,12 @@ public struct GuestSSH: Sendable {
     /// Runs a command with key auth. If ssh itself failed on a shared connection (status 255 with an ssh
     /// connection error and no output, so the command can't have run), drop it and try once more.
     @discardableResult
-    public func run(_ command: String, input: Data? = nil) throws -> Shell.Result {
+    public func run(_ command: String, input: Data? = nil, timeout: TimeInterval? = nil) throws -> Shell.Result {
         let opts = reuseOptions()
-        let r = try runKey(command, input: input, extra: opts)
+        let r = try runKey(command, input: input, extra: opts, timeout: timeout)
         guard r.status == 255, !opts.isEmpty, r.stdout.isEmpty, Self.isConnectionFailure(r.stderr) else { return r }
         closeShared()
-        return try runKey(command, input: input, extra: ["-o", "ControlMaster=no", "-o", "ControlPath=none"])
+        return try runKey(command, input: input, extra: ["-o", "ControlMaster=no", "-o", "ControlPath=none"], timeout: timeout)
     }
 
     static func isConnectionFailure(_ stderr: String) -> Bool {
@@ -92,9 +92,9 @@ public struct GuestSSH: Sendable {
         return markers.contains { e.contains($0) }
     }
 
-    func runKey(_ command: String, input: Data?, extra: [String]) throws -> Shell.Result {
+    func runKey(_ command: String, input: Data?, extra: [String], timeout: TimeInterval? = nil) throws -> Shell.Result {
         try Shell.run("/usr/bin/ssh", baseOptions() + extra + ["-i", bundle.sshKeyURL.path, "-o", "BatchMode=yes",
-                                                              "-o", "IdentitiesOnly=yes", "\(username)@\(host)", command], input: input)
+                                                              "-o", "IdentitiesOnly=yes", "\(username)@\(host)", command], input: input, timeout: timeout)
     }
 
     /// Runs a command with password auth via SSH_ASKPASS (no third-party tools). The password is passed

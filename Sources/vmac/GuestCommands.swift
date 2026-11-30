@@ -4,7 +4,10 @@ import VMacCore
 
 /// Resolves a running VM's SSH endpoint (a vsock guest agent may replace this later, PLAN.md §12b B4).
 func guestSSH(_ globals: Globals) throws -> (GuestSSH, Credentials, VMConfig) {
-    let b = try globals.bundle()
+    try guestSSH(try globals.bundle())
+}
+
+func guestSSH(_ b: VMBundle) throws -> (GuestSSH, Credentials, VMConfig) {
     let c = try b.loadConfig()
     guard b.runningPID != nil else { throw VMacError(.wrongState, "\(c.name) isn't running", hint: "vmac start --vm \(b.root.path)") }
     guard c.network.mode == .nat else { throw VMacError(.guestUnreachable, "network mode \(c.network.mode.rawValue): no SSH (vmac-agent support comes later)") }
@@ -34,18 +37,7 @@ struct Exec: ParsableCommand {
             guard !argv.isEmpty else { throw VMacError(.usage, "nothing to run; usage: vmac exec -- <command> [args…]") }
             let (ssh, creds, _) = try guestSSH(globals)
             let line = argv.map(Self.shellQuote).joined(separator: " ")
-            let pw = Data((creds.password + "\n").utf8)
-            let r: Shell.Result
-            if gui {
-                // launchctl asuser puts the command in the user's login session (window server, pasteboard,
-                // LaunchServices); it needs root, then drops back to the user unless --root.
-                let inner = root ? "/bin/sh -c \(Self.shellQuote(line))" : "sudo -u \"$(id -un)\" /bin/sh -c \(Self.shellQuote(line))"
-                r = try ssh.run("sudo -S -p '' launchctl asuser \"$(id -u)\" \(inner)", input: pw)
-            } else if root {
-                r = try ssh.run("sudo -S -p '' /bin/sh -c \(Self.shellQuote(line))", input: pw)
-            } else {
-                r = try ssh.run(line)
-            }
+            let r = try Self.run(line, ssh: ssh, creds: creds, gui: gui, root: root)
             if globals.json {
                 Output.json(["exit": "\(r.status)", "stdout": r.stdout, "stderr": r.stderr])
             } else {
@@ -54,6 +46,20 @@ struct Exec: ParsableCommand {
             }
             if r.status != 0 { throw ExitCode(r.status) }
         }
+    }
+
+    /// Runs a shell command line in the guest: as the user, as root, and/or in the desktop session.
+    static func run(_ line: String, ssh: GuestSSH, creds: Credentials, gui: Bool, root: Bool, timeout: TimeInterval? = nil) throws -> Shell.Result {
+        let pw = Data((creds.password + "\n").utf8)
+        if gui {
+            // launchctl asuser puts the command in the user's login session (window server, pasteboard,
+            // LaunchServices); it needs root, then drops back to the user unless root was asked for.
+            let inner = root ? "/bin/sh -c \(shellQuote(line))" : "sudo -u \"$(id -un)\" /bin/sh -c \(shellQuote(line))"
+            return try ssh.run("sudo -S -p '' launchctl asuser \"$(id -u)\" \(inner)", input: pw, timeout: timeout)
+        } else if root {
+            return try ssh.run("sudo -S -p '' /bin/sh -c \(shellQuote(line))", input: pw, timeout: timeout)
+        }
+        return try ssh.run(line, timeout: timeout)
     }
 
     static func shellQuote(_ s: String) -> String {
