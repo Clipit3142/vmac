@@ -15,6 +15,7 @@ struct Start: AsyncParsableCommand {
     @Flag(name: .long, help: "Stay attached to this terminal; Ctrl-C stops the VM.") var foreground = false
     @Option(name: .long, help: "Who may send input: shared, api (view-only for you) or user (agents locked out).") var inputMode: InputMode?
     @Flag(name: .long, help: "Same as --input-mode api: watch an agent without bumping it.") var viewOnly = false
+    @Option(name: .long, help: "Host screen for the window: external, main, a number or a monitor name (see `vmac view --list-screens`).") var screen: String?
     @Option(name: .long, help: "Return only once the guest is ready: running, ssh or desktop.") var wait: String?
     @Flag(name: .long, help: "Wait for the desktop and print how long each start-up phase took.") var timing = false
     @OptionGroup var globals: Globals
@@ -34,10 +35,11 @@ struct Start: AsyncParsableCommand {
             if let pid = bundle.runningPID { throw VMacError(.wrongState, "\(cfg.name) is already running (pid \(pid))", hint: mode == .headless ? nil : "show it with `vmac view`") }
             if foreground {
                 // Become the host process in place: same terminal, Ctrl-C stops the VM.
-                try HostLauncher.execInPlace(bundle: bundle, mode: mode, recovery: recovery, inputMode: viewOnly ? .api : inputMode)
+                try HostLauncher.execInPlace(bundle: bundle, mode: mode, recovery: recovery, inputMode: viewOnly ? .api : inputMode, screen: screen)
             }
+            if let sc = screen { _ = try HostScreens.resolve(sc) }   // a typo errors now, not in the host log
             try await HostLauncher.launch(bundle: bundle, name: cfg.name, mode: mode, recovery: recovery,
-                                         inputMode: viewOnly ? .api : inputMode, json: globals.json)
+                                         inputMode: viewOnly ? .api : inputMode, screen: screen, json: globals.json)
             guard let until else { return }
             let resumed = (try? ControlClient(bundle: bundle).get("/v1/status").check().decode(HostStatus.self))?.restoredFromSuspend ?? false
             let phases = try await StartupTimer.wait(bundle: bundle, cfg: cfg, since: t0, until: until)
@@ -78,7 +80,7 @@ struct Restart: AsyncParsableCommand {
 enum HostLauncher {
     /// Spawns a detached host process and waits until it reports running (or fails).
     @MainActor
-    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, json: Bool) async throws {
+    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil, json: Bool) async throws {
         // Fail fast with a clear message for the common cases instead of launching a doomed host.
         let cfg = try bundle.loadConfig()
         let drives = DriveScanner.scan()
@@ -88,7 +90,7 @@ enum HostLauncher {
         let state = bundle.dotDir.appendingPathComponent("host.state")
         try? FileManager.default.removeItem(at: state)
         let logStart = (try? FileManager.default.attributesOfItem(atPath: bundle.hostLogURL.path)[.size] as? UInt64) ?? 0
-        let pid = try spawn(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode)
+        let pid = try spawn(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen)
         if resuming && !json { Output.err("resuming suspended session…") }
 
         let deadline = Date().addingTimeInterval(120)
@@ -122,8 +124,8 @@ enum HostLauncher {
     }
 
     /// Re-executes this binary as a detached `vmac __host` process (own session, logs to host.log).
-    static func spawn(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil) throws -> pid_t {
-        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode)
+    static func spawn(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil) throws -> pid_t {
+        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen)
         try FileManager.default.createDirectory(at: bundle.dotDir, withIntermediateDirectories: true)
         let log = bundle.hostLogURL.path
         var fa: posix_spawn_file_actions_t?
@@ -147,20 +149,21 @@ enum HostLauncher {
     }
 
     /// Replaces this process with `vmac __host …` (used by --foreground).
-    static func execInPlace(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil) throws -> Never {
-        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode)
+    static func execInPlace(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil) throws -> Never {
+        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen)
         let cargs = args.map { strdup($0) } + [nil]
         execv(args[0], cargs)
         throw VMacError(.io, "couldn't start host process: \(String(cString: strerror(errno)))")
     }
 
-    static func hostArgs(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode?) throws -> [String] {
+    static func hostArgs(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode?, screen: String? = nil) throws -> [String] {
         // Resolve symlinks (e.g. dist -> ~/Library/Caches/…) so the host runs from the real bundle path.
         guard let raw = Bundle.main.executablePath else { throw VMacError(.io, "can't locate the vmac executable") }
         let exe = URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
         var args = [exe, "__host", bundle.root.path, "--mode", mode.rawValue]
         if recovery { args.append("--recovery") }
         if let m = inputMode { args += ["--input-mode", m.rawValue] }
+        if let sc = screen { args += ["--screen", sc] }
         return args
     }
 }
@@ -191,6 +194,10 @@ enum PowerControl {
     static func stop(_ bundle: VMBundle, name: String, force: Bool, timeout: Int, quiet: Bool) async throws {
         guard bundle.runningPID != nil else { throw VMacError(.wrongState, "\(name) isn't running") }
         _ = try request(bundle, force ? .forceStop : .stop, fallbackSignal: force ? SIGUSR1 : SIGTERM)
+        if !force && !quiet {
+            // Say what's happening: a clean shutdown can take a while (power is cut after 90 s).
+            Output.err("shutting \(name) down… (power is cut after 90 s; `vmac stop --force` does it now)")
+        }
         guard await waitForExit(bundle, timeout: timeout) else {
             throw VMacError(.timeout, "\(name) is still running after \(timeout)s", hint: "try `vmac stop --force`")
         }
@@ -273,14 +280,32 @@ func runningBundle(_ globals: Globals) throws -> VMBundle {
 // MARK: window
 
 struct View: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Show a running VM in a window (or fullscreen).")
+    static let configuration = CommandConfiguration(
+        abstract: "Show a running VM in a window (or fullscreen).",
+        discussion: """
+        With an external monitor the VM can own the whole display, like a second computer:
+          vmac view --fullscreen --screen external
+        (macOS setting "Displays have separate Spaces" must be on, or the other screen goes blank.)
+        """)
     @Flag(name: .long, help: "Fullscreen takeover (⌃⌥⌘F to leave).") var fullscreen = false
+    @Option(name: .long, help: "Host screen: external, main, a number or a monitor name.") var screen: String?
+    @Flag(name: .long, help: "List this Mac's screens and exit.") var listScreens = false
     @OptionGroup var globals: Globals
+
+    @MainActor
     func run() async throws {
         try await handle(json: globals.json) {
+            if listScreens {
+                let list = HostScreens.list()
+                if globals.json { Output.json(list); return }
+                Output.table(list.map { ["\($0.index)", $0.name, $0.pixels, $0.builtIn ? "built-in" : "external", $0.main ? "main" : ""] },
+                             header: ["#", "NAME", "PIXELS", "KIND", ""])
+                return
+            }
+            if let sc = screen { _ = try HostScreens.resolve(sc) }
             let r = try ControlClient(bundle: try runningBundle(globals))
-                .post("/v1/window", WindowRequest(mode: fullscreen ? .fullscreen : .window)).check().decode(OKReply.self)
-            globals.json ? Output.json(r) : print(fullscreen ? "fullscreen" : "window shown")
+                .post("/v1/window", WindowRequest(mode: fullscreen ? .fullscreen : .window, screen: screen)).check().decode(OKReply.self)
+            globals.json ? Output.json(r) : print((fullscreen ? "fullscreen" : "window shown") + (screen.map { " on screen \($0)" } ?? ""))
         }
     }
 }

@@ -357,7 +357,9 @@ public struct PowerRequest: Codable, Sendable {
 
 public struct WindowRequest: Codable, Sendable {
     public var mode: WindowMode
-    public init(mode: WindowMode) { self.mode = mode }
+    /// Host screen to show it on (see WindowSpec.screen); nil keeps the current/configured one.
+    public var screen: String?
+    public init(mode: WindowMode, screen: String? = nil) { self.mode = mode; self.screen = screen }
 }
 
 public struct InputModeRequest: Codable, Sendable {

@@ -35,6 +35,11 @@ final class VMHost: NSObject, NSWindowDelegate {
     var heldButtons = 0
     lazy var keyLayout = KeyLayout.named(cfg.region.keyboardLayouts.first ?? "U.S.")
 
+    // Which host screen the window lives on (HostScreens.resolve), and work to do once fullscreen exits.
+    var screenSelector: String
+    var afterFullscreenExit: (() -> Void)?
+    var screenObserver: Any?
+
     private(set) var state = "starting"
     var pausedReason: String?
     var stopping = false
@@ -42,10 +47,11 @@ final class VMHost: NSObject, NSWindowDelegate {
     var restoredFromSuspend = false
     var warnedLow = Set<String>()
 
-    init(bundle: VMBundle, mode: WindowMode, recovery: Bool, hasGUI: Bool, inputMode: InputMode?) throws {
+    init(bundle: VMBundle, mode: WindowMode, recovery: Bool, hasGUI: Bool, inputMode: InputMode?, screen: String? = nil) throws {
         self.bundle = bundle
         self.cfg = try bundle.loadConfig()
         self.inputMode = inputMode ?? cfg.window.inputMode
+        self.screenSelector = screen ?? cfg.window.screen
         self.initialMode = mode
         self.recovery = recovery
         self.hasGUI = hasGUI
@@ -126,24 +132,33 @@ final class VMHost: NSObject, NSWindowDelegate {
     func gracefulStop() async {
         guard !stopping else { return }
         stopping = true
+        // A drive that vanished under a running VM took the VM's disk with it: the guest can't shut down
+        // cleanly (it would hang on I/O), so don't make the user wait for the timeout.
+        if state == "paused", pausedReason?.contains("disconnected") == true {
+            log("stopping \(cfg.name): its drive was disconnected, so it can't shut down cleanly; cutting power")
+            await forceStop()
+            return
+        }
         setState("stopping")
         log("stopping \(cfg.name)…")
         if runner.vm.state == .paused { try? await runner.resume() } // a paused guest can't shut down
         var asked = false
-        if cfg.network.mode == .nat, let ip = GuestNet.ipAddress(forMAC: cfg.network.mac),
-           let creds = try? Credentials.load(bundle) {
-            let ssh = GuestSSH(bundle: bundle, host: ip, username: creds.username)
-            let pw = creds.password
+        if let ssh = guestSSH(), let creds = try? Credentials.load(bundle) {
+            let pw = Data((creds.password + "\n").utf8)
+            // Detached on the guest side so ssh returns at once instead of riding the dying connection.
             asked = await Task.detached {
-                (try? ssh.run("sudo -S -p '' shutdown -h now", input: Data((pw + "\n").utf8)))?.status == 0
+                (try? ssh.run("sudo -S -p '' /bin/sh -c 'nohup shutdown -h now >/dev/null 2>&1 &'", input: pw))?.status == 0
             }.value
         }
         if !asked { asked = runner.requestStop() }
-        if !(await runner.waitUntilStopped(timeout: asked ? 90 : 5)) {
+        log(asked ? "guest asked to shut down; forcing after \(Int(Self.shutdownTimeout)) s" : "couldn't ask the guest to shut down")
+        if !(await runner.waitUntilStopped(timeout: asked ? Self.shutdownTimeout : 5)) {
             log("guest didn't shut down in time; forcing stop")
             await runner.forceStop()
         }
     }
+
+    static let shutdownTimeout: TimeInterval = 90
 
     func forceStop() async {
         setState("stopping")
@@ -224,7 +239,8 @@ final class VMHost: NSObject, NSWindowDelegate {
             case ("POST", "/v1/power"):
                 return try await power(req.json(PowerRequest.self).action)
             case ("POST", "/v1/window"):
-                return try window(req.json(WindowRequest.self).mode)
+                let r = try req.json(WindowRequest.self)
+                return try window(r.mode, screen: r.screen)
             case ("POST", "/v1/input-mode"):
                 setInputMode(try req.json(InputModeRequest.self).mode)
                 return .json(OKReply(state: state, message: "input: \(inputMode.rawValue)"))
@@ -327,7 +343,11 @@ final class VMHost: NSObject, NSWindowDelegate {
         return w.styleMask.contains(.fullScreen) ? .fullscreen : .window
     }
 
-    func window(_ mode: WindowMode) throws -> HTTPResponse {
+    func window(_ mode: WindowMode, screen: String? = nil) throws -> HTTPResponse {
+        if let screen {
+            _ = try HostScreens.resolve(screen)      // fail before changing anything
+            screenSelector = screen
+        }
         switch mode {
         case .headless:
             hideWindow()
@@ -339,16 +359,58 @@ final class VMHost: NSObject, NSWindowDelegate {
         return .json(OKReply(state: state, message: "window: \(mode.rawValue)"))
     }
 
+    /// The screen the window should be on (falls back to the main screen if the chosen one is gone).
+    var targetScreen: NSScreen? {
+        (try? HostScreens.resolve(screenSelector)) ?? NSScreen.screens.first
+    }
+
     func showWindow(fullscreen: Bool) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         if app.mainMenu == nil || window == nil { app.mainMenu = makeMenu() }
         let w = window ?? makeWindow()
+        let target = targetScreen
+        let isFull = w.styleMask.contains(.fullScreen)
+        if let target, w.screen != target, w.isVisible {
+            if isFull {
+                // Fullscreen is tied to its screen: leave it, move, then come back if asked.
+                afterFullscreenExit = { [weak self] in self?.showWindow(fullscreen: fullscreen) }
+                w.toggleFullScreen(nil)
+                return
+            }
+            place(w, on: target)
+        } else if let target, !w.isVisible {
+            place(w, on: target)
+        }
         w.makeKeyAndOrderFront(nil)
         if let v = vmView { w.makeFirstResponder(v) }
         app.activate()
-        let isFull = w.styleMask.contains(.fullScreen)
         if fullscreen != isFull { DispatchQueue.main.async { w.toggleFullScreen(nil) } }
+        watchScreens()
+    }
+
+    /// Centers the window on `screen`, shrinking it to fit if needed.
+    func place(_ w: NSWindow, on screen: NSScreen) {
+        let vis = screen.visibleFrame
+        var size = w.frame.size
+        let f = min(1, min(vis.width * 0.9 / size.width, vis.height * 0.9 / size.height))
+        size = NSSize(width: size.width * f, height: size.height * f)
+        w.setFrame(NSRect(x: vis.midX - size.width / 2, y: vis.midY - size.height / 2, width: size.width, height: size.height), display: true)
+    }
+
+    /// If the monitor holding the window is unplugged, bring the window back to the main screen.
+    func watchScreens() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let w = self.window, w.isVisible else { return }
+                if w.screen == nil || !NSScreen.screens.contains(where: { $0 == w.screen }), let main = NSScreen.screens.first {
+                    self.log("the window's screen went away; moving it to \(main.localizedName)")
+                    self.place(w, on: main)
+                }
+            }
+        }
     }
 
     func hideWindow() {
@@ -366,7 +428,7 @@ final class VMHost: NSObject, NSWindowDelegate {
         view.automaticallyReconfiguresDisplay = cfg.display.autoResize
         vmView = view
 
-        let screen = NSScreen.main
+        let screen = targetScreen
         let scale = screen?.backingScaleFactor ?? 2
         var size = NSSize(width: CGFloat(cfg.display.width) / scale, height: CGFloat(cfg.display.height) / scale)
         if let vis = screen?.visibleFrame.size {
@@ -409,6 +471,9 @@ final class VMHost: NSObject, NSWindowDelegate {
                     switch key {
                     case "f": self.window?.toggleFullScreen(nil); return false
                     case "i": self.setInputMode(self.inputMode == .api ? .shared : .api); return false
+                    case "w": self.hideWindow(); return false
+                    case "m": self.window?.miniaturize(nil); return false
+                    case "q": Task { await self.gracefulStop() }; return false
                     default: break
                     }
                 }
@@ -423,7 +488,8 @@ final class VMHost: NSObject, NSWindowDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Stop \(cfg.name)", action: #selector(menuStop), keyEquivalent: "q").target = self
+        // Host shortcuts are all ⌃⌥⌘-something: plain ⌘ shortcuts (⌘Q, ⌘W, ⌘M, …) belong to the guest.
+        appMenu.addItem(hostItem("Stop \(cfg.name)", #selector(menuStop), "q"))
         appMenu.addItem(withTitle: "Force Stop", action: #selector(menuForceStop), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Suspend", action: #selector(menuSuspend), keyEquivalent: "").target = self
@@ -432,26 +498,29 @@ final class VMHost: NSObject, NSWindowDelegate {
 
         let viewItem = NSMenuItem(); main.addItem(viewItem)
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(withTitle: "Toggle Fullscreen (⌃⌥⌘F)", action: #selector(menuFullscreen), keyEquivalent: "").target = self
+        viewMenu.addItem(hostItem("Toggle Fullscreen", #selector(menuFullscreen), "f"))
         viewMenu.addItem(withTitle: "Capture System Keys", action: #selector(menuCaptureKeys), keyEquivalent: "").target = self
         viewMenu.addItem(withTitle: "Match Guest to Window Size", action: #selector(menuMatchWindow), keyEquivalent: "").target = self
         viewMenu.addItem(withTitle: "Restore Configured Resolution (\(cfg.display.width)×\(cfg.display.height))",
                          action: #selector(menuRestoreResolution), keyEquivalent: "").target = self
         viewMenu.addItem(.separator())
-        viewMenu.addItem(withTitle: "Close Window, Keep Running", action: #selector(menuHide), keyEquivalent: "w").target = self
-        viewMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        viewMenu.addItem(hostItem("Close Window, Keep Running", #selector(menuHide), "w"))
+        let mini = hostItem("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")
+        mini.target = nil
+        viewMenu.addItem(mini)
         viewItem.submenu = viewMenu
 
         let inputItem = NSMenuItem(); main.addItem(inputItem)
         let inputMenu = NSMenu(title: "Input")
         let titles: [(InputMode, String)] = [
             (.shared, "Shared (you and agents)"),
-            (.api, "View Only — Agent Has Control (⌃⌥⌘I)"),
+            (.api, "View Only — Agent Has Control"),
             (.user, "Lock Agents Out"),
         ]
         inputMenuItems = [:]
         for (mode, title) in titles {
-            let item = inputMenu.addItem(withTitle: title, action: #selector(menuInputMode), keyEquivalent: "")
+            let item = inputMenu.addItem(withTitle: title, action: #selector(menuInputMode), keyEquivalent: mode == .api ? "i" : "")
+            item.keyEquivalentModifierMask = Self.hostModifiers
             item.target = self
             item.representedObject = mode.rawValue
             item.state = mode == inputMode ? .on : .off
@@ -459,6 +528,16 @@ final class VMHost: NSObject, NSWindowDelegate {
         }
         inputItem.submenu = inputMenu
         return main
+    }
+
+    static let hostModifiers: NSEvent.ModifierFlags = [.control, .option, .command]
+
+    /// A menu item with a ⌃⌥⌘ shortcut (shown in the menu; the key monitor handles F and I itself).
+    func hostItem(_ title: String, _ action: Selector, _ key: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = Self.hostModifiers
+        item.target = self
+        return item
     }
 
     @objc func menuInputMode(_ sender: NSMenuItem) {
@@ -492,10 +571,22 @@ final class VMHost: NSObject, NSWindowDelegate {
 
     // Takeover: hide Dock and menu bar, send system shortcuts to the guest.
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
-        [.fullScreen, .hideDock, .hideMenuBar]
+        // Takeover: the guest gets ⌘Tab, ⌘H and friends (capturesSystemKeys), and the host's own process
+        // switching / hiding are switched off while in fullscreen. ⌃⌥⌘F always gets you out.
+        [.fullScreen, .hideDock, .hideMenuBar, .disableProcessSwitching, .disableHideApplication]
     }
-    func windowDidEnterFullScreen(_ notification: Notification) { applySystemKeyCapture() }
-    func windowDidExitFullScreen(_ notification: Notification) { applySystemKeyCapture() }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        // Takeover: the guest takes the whole screen at its native pixel size.
+        vmView?.automaticallyReconfiguresDisplay = true
+        applySystemKeyCapture()
+        if let s = window?.screen { log("fullscreen on \(s.localizedName)") }
+    }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        vmView?.automaticallyReconfiguresDisplay = cfg.display.autoResize
+        if !cfg.display.autoResize { restoreGuestResolution() }
+        applySystemKeyCapture()
+        if let next = afterFullscreenExit { afterFullscreenExit = nil; DispatchQueue.main.async { next() } }
+    }
 
     // MARK: signals and bookkeeping
 
@@ -553,6 +644,7 @@ enum HostEntry {
         var mode = WindowMode.headless
         var recovery = false
         var inputMode: InputMode?
+        var screen: String?
         var i = 0
         while i < args.count {
             switch args[i] {
@@ -564,6 +656,10 @@ enum HostEntry {
                 i += 1
                 guard i < args.count, let m = InputMode(rawValue: args[i]) else { fail(VMacError(.usage, "bad --input-mode")) }
                 inputMode = m
+            case "--screen":
+                i += 1
+                guard i < args.count else { fail(VMacError(.usage, "--screen needs a value")) }
+                screen = args[i]
             case "--recovery": recovery = true
             default: path = args[i]
             }
@@ -579,7 +675,7 @@ enum HostEntry {
 
         let host: VMHost
         do { host = try VMHost(bundle: VMBundle(root: URL(fileURLWithPath: path)), mode: mode, recovery: recovery,
-                               hasGUI: hasGUI, inputMode: inputMode) }
+                               hasGUI: hasGUI, inputMode: inputMode, screen: screen) }
         catch { fail(error) }
 
         if hasGUI {

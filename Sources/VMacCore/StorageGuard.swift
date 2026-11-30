@@ -51,10 +51,16 @@ public struct StorageGuard: Sendable {
         return out
     }
 
+    /// Free space on the volume holding `url`. The "important usage" figure (which counts purgeable space)
+    /// can fail or stall on slow USB drives; statfs is the plain fallback, so a slow answer never reads as an
+    /// unplugged drive.
     public static func freeSpace(_ url: URL) -> UInt64? {
-        guard let v = try? url.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]) else { return nil }
-        if let n = v.volumeAvailableCapacityForImportantUsage, n > 0 { return UInt64(n) }
-        return v.volumeAvailableCapacity.map { UInt64($0) }
+        let dir = url.deletingLastPathComponent()
+        if let v = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let n = v.volumeAvailableCapacityForImportantUsage, n > 0 { return UInt64(n) }
+        var st = statfs()
+        guard statfs(dir.path, &st) == 0 else { return nil }
+        return UInt64(st.f_bavail) * UInt64(st.f_bsize)
     }
 
     /// Should a running VM be paused, given this health report? Returns the reason.

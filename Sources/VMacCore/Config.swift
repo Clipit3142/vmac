@@ -299,14 +299,18 @@ public struct WindowSpec: Codable, Sendable, Equatable {
     public var `default`: WindowMode = .headless
     public var captureSystemKeys: Bool = false
     public var inputMode: InputMode = .shared
+    /// Which host screen the window opens on: "main", "external", a number from `vmac view --list-screens`,
+    /// or part of the monitor's name. Empty/absent = the main screen.
+    public var screen: String = ""
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case `default`, captureSystemKeys, inputMode }
+    enum CodingKeys: String, CodingKey { case `default`, captureSystemKeys, inputMode, screen }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         `default` = try c.decodeIfPresent(WindowMode.self, forKey: .default) ?? .headless
         captureSystemKeys = try c.decodeIfPresent(Bool.self, forKey: .captureSystemKeys) ?? false
         inputMode = try c.decodeIfPresent(InputMode.self, forKey: .inputMode) ?? .shared
+        screen = try c.decodeIfPresent(String.self, forKey: .screen) ?? ""
     }
 }
 

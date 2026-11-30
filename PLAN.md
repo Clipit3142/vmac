@@ -4,8 +4,8 @@ A Swift CLI (`vmac`) that creates and runs macOS virtual machines using Apple's 
 It offers an optional native window, a fullscreen "takeover" mode, resource caps with overrides, multi-drive
 storage, and a local automation API plus an MCP server so LLM agents can see and drive the VM.
 
-Status (2026-11-30): **P1–P3 done; P4 code-complete** (pending a visual QA pass of the window and
-indicator); **P5 done** (screen/input API, OCR, typing, `cp`, `clipboard`, `exec --gui`, quick wins
+Status (2026-11-30): **P1–P4 done** (QA'd by the user; follow-ups: ⌃⌥⌘ host shortcuts, external-monitor
+takeover, faster `stop` after a drive loss); **P5 done** (screen/input API, OCR, typing, `cp`, `clipboard`, `exec --gui`, quick wins
 R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10.
 ✅ = verified on this machine.
 
@@ -352,6 +352,13 @@ can't, can't. This lines up with Claude Code's sandbox, which limits file access
   `api` (view-only for you while an agent works), `user` (API input returns 423). Toggle with ⌃⌥⌘I, the
   window menu, or the CLI.
 - An agent-activity border, badge and ghost cursor show while API input arrives.
+- Host shortcuts are all ⌃⌥⌘ (F fullscreen, I view-only, W hide, M minimize, Q stop) so every plain ⌘
+  shortcut reaches the guest (P4 QA: ⌘Q/⌘W used to hit vmac's own menu). Takeover also sets
+  `.disableProcessSwitching` / `.disableHideApplication`. Host Spaces/Mission Control swipes can't be
+  captured by any app (documented workaround: turn them off in Trackpad settings).
+- **Screen choice / external monitor** (user idea, P4 QA): `--screen external|main|N|name` on `start` and
+  `view`, `window.screen` in vmac.json, `vmac view --list-screens`. Fullscreen on a second display gives the
+  guest that whole monitor at native resolution; unplugging it brings the window back to the main screen.
 - Window menu: View-only, Fullscreen, Capture system keys, Resize guest to window, Screenshot, Pause, Stop,
   Force stop.
 

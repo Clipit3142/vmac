@@ -118,10 +118,23 @@ JSON with an HTTP status: 400 bad request, 409 wrong state, 423 agents locked ou
 |---|---|
 | ⌃⌥⌘F | fullscreen takeover on/off (Dock and menu bar hidden, ⌘Tab etc. go to the VM) |
 | ⌃⌥⌘I | view-only on/off: your keyboard and mouse stop reaching the VM so you can watch an agent |
-| ⌘W | close the window, VM keeps running (`vmac view` brings it back) |
-| close button / ⌘Q | shut the VM down cleanly |
+| ⌃⌥⌘W | close the window, VM keeps running (`vmac view` brings it back) |
+| ⌃⌥⌘M | minimize |
+| ⌃⌥⌘Q / close button | shut the VM down cleanly |
 | Input menu | Shared · View Only · Lock Agents Out |
 | View menu | Match Guest to Window Size · Restore Configured Resolution |
+
+All plain ⌘ shortcuts (⌘Q, ⌘W, ⌘Tab, ⌘Space, …) go to the guest; the host's own keys are all ⌃⌥⌘.
+macOS's three- and four-finger swipes (Spaces, Mission Control) are handled by the host before any app
+sees them, so they can't reach the VM; turn them off in System Settings › Trackpad › More Gestures if they
+get in the way. Pinch, rotate, smart zoom and scrolling do reach the guest.
+
+**External monitor as the VM's screen.** `vmac view --fullscreen --screen external` (or `vmac start
+--fullscreen --screen external`) gives the VM the whole second display at its native resolution, so it
+behaves like a separate computer next to your Mac. `vmac view --list-screens` shows the choices (a number or
+part of the monitor's name also works); `vmac config set window.screen=external` makes it the default. Needs
+"Displays have separate Spaces" (System Settings › Desktop & Dock) or the other screen goes blank. If the
+monitor is unplugged, the window comes back to the main screen.
 
 While an agent sends input, the window shows an orange border, an "agent" badge and a ghost cursor
 where it last clicked.
