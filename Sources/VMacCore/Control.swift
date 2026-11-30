@@ -23,9 +23,10 @@ public struct HTTPResponse: Sendable {
     public var status: Int
     public var contentType: String
     public var body: Data
+    public var headers: [String: String]
 
-    public init(status: Int, contentType: String = "application/json", body: Data) {
-        self.status = status; self.contentType = contentType; self.body = body
+    public init(status: Int, contentType: String = "application/json", body: Data, headers: [String: String] = [:]) {
+        self.status = status; self.contentType = contentType; self.body = body; self.headers = headers
     }
 
     public static func json<T: Encodable>(_ value: T, status: Int = 200) -> HTTPResponse {
@@ -57,7 +58,8 @@ public struct HTTPResponse: Sendable {
     }
 
     func serialized() -> Data {
-        var d = Data("HTTP/1.1 \(status) \(Self.reason(status))\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+        let extra = headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }.joined()
+        var d = Data("HTTP/1.1 \(status) \(Self.reason(status))\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\n\(extra)Connection: close\r\n\r\n".utf8)
         d.append(body)
         return d
     }
@@ -244,6 +246,7 @@ public struct ControlClient: Sendable {
     public struct Reply: Sendable {
         public var status: Int
         public var body: Data
+        public var headers: [String: String] = [:]   // lowercased names
         public var ok: Bool { (200..<300).contains(status) }
 
         public func decode<T: Decodable>(_ type: T.Type) throws -> T {
@@ -309,7 +312,12 @@ public struct ControlClient: Sendable {
               let statusText = head.split(separator: " ").dropFirst().first, let status = Int(statusText) else {
             throw VMacError(.io, "malformed reply from control socket")
         }
-        return Reply(status: status, body: Data(data[headerEnd.upperBound...]))
+        var headers: [String: String] = [:]
+        for l in head.components(separatedBy: "\r\n").dropFirst() {
+            guard let c = l.firstIndex(of: ":") else { continue }
+            headers[l[..<c].lowercased()] = l[l.index(after: c)...].trimmingCharacters(in: .whitespaces)
+        }
+        return Reply(status: status, body: Data(data[headerEnd.upperBound...]), headers: headers)
     }
 }
 

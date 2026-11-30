@@ -19,10 +19,18 @@ let package = Package(
                 .linkedFramework("IOKit"),
             ]
         ),
+        .target(
+            name: "VMacPrivate",
+            linkerSettings: [
+                .linkedFramework("Virtualization"),
+                .linkedFramework("AppKit"),
+            ]
+        ),
         .executableTarget(
             name: "vmac",
             dependencies: [
                 "VMacCore",
+                "VMacPrivate",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),

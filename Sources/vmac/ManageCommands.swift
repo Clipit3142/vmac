@@ -3,13 +3,35 @@ import Foundation
 import Security
 import Virtualization
 import VMacCore
+import VMacPrivate
 
 // MARK: config
 
 struct ConfigCmd: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "config", abstract: "Show or change a VM's settings.",
-        subcommands: [Show.self, Get.self, Set.self, Edit.self], defaultSubcommand: Show.self)
+        subcommands: [Show.self, Get.self, Set.self, Edit.self, Apply.self], defaultSubcommand: Show.self)
+
+    struct Apply: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Re-apply region and guest defaults to a running VM (the same script `create` runs).",
+            discussion: "Use after changing region or guest settings, or to give an older VM newer automation defaults.")
+        @OptionGroup var globals: Globals
+        func run() throws {
+            try runSync(json: globals.json) {
+                let (ssh, creds, cfg) = try guestSSH(globals)
+                let r = try ssh.runAsRoot(script: GuestSetupScript.make(cfg), password: creds.password)
+                guard r.status == 0 else { throw VMacError(.guestUnreachable, "setup script failed: \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))") }
+                let lines = r.stdout.split(separator: "\n").map(String.init)
+                if globals.json {
+                    Output.json(["applied": lines.filter { $0.hasPrefix("ok") }.map { String($0.dropFirst(5)) },
+                                 "skipped": lines.filter { $0.hasPrefix("skip") }.map { String($0.dropFirst(5)) }])
+                } else {
+                    lines.filter { $0 != "done" }.forEach { print($0) }
+                }
+            }
+        }
+    }
 
     struct Show: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Print vmac.json.")
@@ -488,9 +510,12 @@ struct Doctor: AsyncParsableCommand {
             let entitled = Doctor.hasVirtualizationEntitlement()
             add("entitlement", entitled, entitled ? "com.apple.security.virtualization present" : "missing: build with scripts/build.sh")
 
-            let priv = ["_VZVNCServer", "_VZKeyboard", "_VZScreenCoordinatePointingDevice"].map { ($0, NSClassFromString($0) != nil) }
-            add("headless backends", priv.allSatisfy(\.1) ? true : nil,
-                priv.map { "\($0.0) \($0.1 ? "✓" : "✗")" }.joined(separator: ", ") + (priv.allSatisfy(\.1) ? "" : " (public fallbacks will be used)"))
+            // Screen/input API (PLAN.md §10): frames come from the VM view's framebuffer (public classes plus
+            // _VZFramebufferView); input needs the hidden keyboard/pointer classes.
+            let missing = VMPrivate.missingClasses()
+            add("screen/input API", missing.isEmpty ? true : false,
+                missing.isEmpty ? "hidden keyboard, pointer and framebuffer classes present"
+                                : "missing on this macOS: \(missing.joined(separator: ", ")) (vmac screen/input won't work)")
 
             let pool = StoragePool.load()
             let drives = DriveScanner.scan(bench: pool.bench)

@@ -51,14 +51,50 @@ public struct GuestSSH: Sendable {
 
     func baseOptions() -> [String] {
         ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\(knownHosts)",
-         "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=10", "-o", "LogLevel=ERROR"]
+         "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "-o", "LogLevel=ERROR"]
     }
 
-    /// Runs a command with key auth.
+    /// Connection reuse (PLAN.md §12b R7): the first key-auth command opens a master connection that later
+    /// commands ride on for 60 s, saving the SSH handshake on every `vmac exec`. The socket lives in a
+    /// private per-user directory (sun_path is short) and is named after the VM's host process, so a fresh
+    /// boot never rides on a dead connection to the previous one.
+    func reuseOptions() -> [String] {
+        let dir = "/tmp/vmac-\(getuid())"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var st = stat()
+        guard lstat(dir, &st) == 0, st.st_uid == getuid(), (st.st_mode & S_IFMT) == S_IFDIR, (st.st_mode & 0o077) == 0,
+              let pid = bundle.runningPID else { return [] }
+        return ["-o", "ControlMaster=auto", "-o", "ControlPath=\(dir)/ssh-\(pid)-%C", "-o", "ControlPersist=60"]
+    }
+
+    /// Closes the shared connection (call when the guest goes away).
+    public func closeShared() {
+        let opts = reuseOptions()
+        guard !opts.isEmpty else { return }
+        _ = try? Shell.run("/usr/bin/ssh", baseOptions() + opts + ["-O", "exit", "\(username)@\(host)"])
+    }
+
+    /// Runs a command with key auth. If ssh itself failed on a shared connection (status 255 with an ssh
+    /// connection error and no output, so the command can't have run), drop it and try once more.
     @discardableResult
     public func run(_ command: String, input: Data? = nil) throws -> Shell.Result {
-        try Shell.run("/usr/bin/ssh", baseOptions() + ["-i", bundle.sshKeyURL.path, "-o", "BatchMode=yes",
-                                                       "-o", "IdentitiesOnly=yes", "\(username)@\(host)", command], input: input)
+        let opts = reuseOptions()
+        let r = try runKey(command, input: input, extra: opts)
+        guard r.status == 255, !opts.isEmpty, r.stdout.isEmpty, Self.isConnectionFailure(r.stderr) else { return r }
+        closeShared()
+        return try runKey(command, input: input, extra: ["-o", "ControlMaster=no", "-o", "ControlPath=none"])
+    }
+
+    static func isConnectionFailure(_ stderr: String) -> Bool {
+        let markers = ["mux_client", "control socket", "master", "connection closed", "connection reset",
+                       "connection timed out", "connection refused", "broken pipe", "timeout, server", "no route to host"]
+        let e = stderr.lowercased()
+        return markers.contains { e.contains($0) }
+    }
+
+    func runKey(_ command: String, input: Data?, extra: [String]) throws -> Shell.Result {
+        try Shell.run("/usr/bin/ssh", baseOptions() + extra + ["-i", bundle.sshKeyURL.path, "-o", "BatchMode=yes",
+                                                              "-o", "IdentitiesOnly=yes", "\(username)@\(host)", command], input: input)
     }
 
     /// Runs a command with password auth via SSH_ASKPASS (no third-party tools). The password is passed
@@ -71,7 +107,8 @@ public struct GuestSSH: Sendable {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: askpass.path)
         }
         return try Shell.run("/usr/bin/ssh",
-                             baseOptions() + ["-o", "PreferredAuthentications=password,keyboard-interactive",
+                             baseOptions() + ["-o", "ControlMaster=no", "-o", "ControlPath=none",
+                                              "-o", "PreferredAuthentications=password,keyboard-interactive",
                                               "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1",
                                               "\(username)@\(host)", command],
                              environment: ["SSH_ASKPASS": askpass.path, "SSH_ASKPASS_REQUIRE": "force",
@@ -158,6 +195,14 @@ public enum GuestSetupScript {
             try "spotlight indexing off" mdutil -a -i off
             try "auto-update off"       defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
             try "auto-install off"      defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool false
+
+            # Animations off (PLAN.md §12b R6): snappier UI and screenshots that settle immediately.
+            try "window animations off" as_user defaults write -g NSAutomaticWindowAnimationsEnabled -bool false
+            try "fast window resize"    as_user defaults write -g NSWindowResizeTime -float 0.001
+            try "smooth scrolling off"  as_user defaults write -g NSScrollAnimationEnabled -bool false
+            try "dock launch bounce off" as_user defaults write com.apple.dock launchanim -bool false
+            try "fast mission control"  as_user defaults write com.apple.dock expose-animation-duration -float 0.1
+            try "finder animations off" as_user defaults write com.apple.finder DisableAllAnimations -bool true
 
             """
         }

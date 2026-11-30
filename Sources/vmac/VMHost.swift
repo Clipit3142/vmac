@@ -26,6 +26,15 @@ final class VMHost: NSObject, NSWindowDelegate {
     var inputMenuItems: [InputMode: NSMenuItem] = [:]
     var signalSources: [DispatchSourceSignal] = []
 
+    // Screen and input API (VMHostScreen.swift)
+    var captureView: VZVirtualMachineView?
+    var captureWindow: NSWindow?
+    var shotScale: Double?            // scale of the last screenshot handed out ("shot" space)
+    var frameCounter = 0
+    var pointerNorm = CGPoint(x: 0.5, y: 0.5)
+    var heldButtons = 0
+    lazy var keyLayout = KeyLayout.named(cfg.region.keyboardLayouts.first ?? "U.S.")
+
     private(set) var state = "starting"
     var pausedReason: String?
     var stopping = false
@@ -92,6 +101,7 @@ final class VMHost: NSObject, NSWindowDelegate {
         Task { @MainActor in await guardLoop() }
 
         if initialMode != .headless { showWindow(fullscreen: initialMode == .fullscreen) }
+        if hasGUI && cfg.graphics == .metal { startCapture() }
     }
 
     /// Resumes a suspended VM if a saved state exists; otherwise boots normally.
@@ -207,6 +217,7 @@ final class VMHost: NSObject, NSWindowDelegate {
 
     func handle(_ req: HTTPRequest) async -> HTTPResponse {
         do {
+            if let r = try await screenHandle(req) { return r }
             switch (req.method, req.path) {
             case ("GET", "/v1/status"):
                 return .json(status())
@@ -284,13 +295,13 @@ final class VMHost: NSObject, NSWindowDelegate {
         window?.title = "\(cfg.name) — vmac" + (inputMode == .shared ? "" : " (\(inputMode.label))")
     }
 
-    /// For the P5 input API: refuse when the user has locked agents out, and light up the indicator.
-    func admitAPIInput(at guestPixel: CGPoint?) throws {
+    /// For the input API: refuse when the user has locked agents out, and light up the indicator.
+    func admitAPIInput(at norm: CGPoint?) throws {
         guard inputMode.apiInputAllowed else {
             throw VMacError(.locked, "the user has locked agents out of \(cfg.name) (input mode: user)",
                             hint: "screenshots still work; ask the user to run `vmac input-mode shared`")
         }
-        overlay?.noteAgentActivity(at: guestPixel)
+        overlay?.noteAgentActivity(at: norm)
     }
 
     /// Resizes the guest display to the window's current pixel size (one-off).
@@ -299,7 +310,6 @@ final class VMHost: NSObject, NSWindowDelegate {
         let scale = w.backingScaleFactor
         let size = CGSize(width: (v.bounds.width * scale).rounded(), height: (v.bounds.height * scale).rounded())
         do { try display.reconfigure(sizeInPixels: size) } catch { log("resize failed: \(error.localizedDescription)") }
-        overlay?.guestPixels = size
     }
 
     /// Puts the guest display back to the configured resolution.
@@ -308,7 +318,6 @@ final class VMHost: NSObject, NSWindowDelegate {
         vmView?.automaticallyReconfiguresDisplay = false
         let size = CGSize(width: cfg.display.width, height: cfg.display.height)
         do { try display.reconfigure(sizeInPixels: size) } catch { log("resize failed: \(error.localizedDescription)") }
-        overlay?.guestPixels = size
     }
 
     // MARK: window
@@ -373,7 +382,6 @@ final class VMHost: NSObject, NSWindowDelegate {
         container.addSubview(view)
         let ov = VMOverlayView(frame: container.bounds)
         ov.inputMode = inputMode
-        ov.guestPixels = CGSize(width: cfg.display.width, height: cfg.display.height)
         container.addSubview(ov)
         overlay = ov
 
@@ -488,12 +496,6 @@ final class VMHost: NSObject, NSWindowDelegate {
     }
     func windowDidEnterFullScreen(_ notification: Notification) { applySystemKeyCapture() }
     func windowDidExitFullScreen(_ notification: Notification) { applySystemKeyCapture() }
-    func windowDidResize(_ notification: Notification) {
-        // With auto-resize on, the guest follows the window; keep the ghost-cursor mapping in step.
-        if vmView?.automaticallyReconfiguresDisplay == true, let d = runner.vm.graphicsDevices.first?.displays.first {
-            overlay?.guestPixels = d.sizeInPixels
-        }
-    }
 
     // MARK: signals and bookkeeping
 
@@ -526,6 +528,7 @@ final class VMHost: NSObject, NSWindowDelegate {
     }
 
     func cleanup() {
+        guestSSH()?.closeShared()   // the guest is gone; don't leave a dead shared SSH connection behind
         server?.stop()
         try? FileManager.default.removeItem(at: bundle.pidURL)
     }

@@ -24,8 +24,12 @@ vmac create dev --in ~/VMs          # new VM folder ~/VMs/dev (≈20–40 min fi
 vmac create dev --dry-run           # show placement and resources without creating
 vmac start --vm ~/VMs/dev --window  # boot it in a window (⌃⌥⌘F toggles fullscreen takeover)
 vmac status                         # from inside ~/VMs/dev, or any folder above it
+vmac start --wait desktop           # return once the desktop is up (--timing also prints each phase)
 vmac exec -- sw_vers                # run a command in the guest
+vmac exec --gui -- open -a TextEdit # run inside the logged-in desktop session (needed for GUI apps)
 vmac ssh                            # interactive shell
+vmac cp notes.txt vm:Desktop/       # copy a file in (or out: vmac cp vm:/tmp/log.txt .)
+vmac clipboard get / set "text"     # guest clipboard
 vmac stop                           # graceful shutdown (--force cuts power)
 vmac restart                        # clean shutdown + start, same window mode
 vmac pause / vmac resume            # freeze the CPU in memory / continue
@@ -37,8 +41,32 @@ vmac logs -f                        # follow the host process log
 vmac reset                          # wipe back to the freshly created state
 vmac snapshot create before-test    # instant APFS snapshot (VM stopped)
 vmac config set memory=6G cpu=4     # applies on next start; caps checked
+vmac config apply                   # re-apply region and guest defaults to the running VM
 vmac delete                         # remove disks, snapshots, password
 ```
+
+### Screen and input (for scripts and LLM agents)
+
+```bash
+vmac screen shot -o now.jpg         # 1280 px wide JPEG by default (--full, --format png, --region x,y,w,h)
+vmac screen text                    # on-device OCR of everything on screen (--boxes adds positions)
+vmac screen find "Continue"         # prints "x y" of the text (exit 2 if absent)
+vmac input click $(vmac screen find "Continue")
+vmac input type "Hello, world"      # layout-aware; emoji and other scripts go via the clipboard
+vmac input key cmd+s                # chords in order: vmac input key cmd+a delete
+vmac input scroll 640 400 --dy 10   # lines; positive = further down
+vmac input drag 100 200 400 200     # also: move, down, up, click --double/--right/--mods cmd
+vmac screen wait --text "Saved"     # or --gone T, --stable 1s, --change, --desktop; --timeout 30s
+vmac input batch steps.json         # many steps in one call (see `vmac input batch --help`)
+```
+
+Coordinates are "shot" pixels by default: the pixels of the screenshots vmac hands out (the most
+recent screenshot sets the scale; before any, it's the default 1280-px width). `--space px` uses the guest's
+framebuffer pixels, `--space norm` 0…1. Input commands take `--screenshot FILE` to save what the screen
+looks like right after. Input is asynchronous in the guest: check the result (`screen wait`) rather than
+assuming it landed. When the user locks agents out (`vmac input-mode user`) input is refused with exit
+status 8; screenshots still work. Screenshots need the VM to have been started from a GUI login session
+(not over SSH); vmac keeps an invisible 1×1 capture window for headless VMs.
 
 Resources are capped to what this Mac can give (CPU: cores − 1, memory: RAM − 2G, disk: drive free space
 minus a reserve, display: your largest screen). `--override memory` (or cpu, disk, display) lifts a soft cap
@@ -58,8 +86,31 @@ curl -s --unix-socket ~/VMs/dev/.vmac/control.sock http://vmac/v1/power -d '{"ac
 curl -s --unix-socket ~/VMs/dev/.vmac/control.sock http://vmac/v1/window -d '{"mode":"window"}'
 ```
 
-Endpoints so far: `GET /v1/status`, `POST /v1/power` (`stop`, `forceStop`, `pause`, `resume`, `suspend`),
-`POST /v1/window` (`headless`, `window`, `fullscreen`), `POST /v1/input-mode` (`shared`, `api`, `user`).
+```bash
+S=~/VMs/dev/.vmac/control.sock
+curl -s --unix-socket $S "http://vmac/v1/screen?maxWidth=1280&format=jpeg" -o shot.jpg   # X-Vmac-* headers describe it
+curl -s --unix-socket $S "http://vmac/v1/screen/find?text=Continue"
+curl -s --unix-socket $S http://vmac/v1/input/pointer -d '{"action":"click","x":640,"y":400,"screenshotAfter":true}'
+```
+
+| Endpoint | Body / query |
+|---|---|
+| `GET /v1/status` | |
+| `POST /v1/power` | `{"action": stop|forceStop|pause|resume|suspend}` |
+| `POST /v1/window` | `{"mode": headless|window|fullscreen}` |
+| `POST /v1/input-mode` | `{"mode": shared|api|user}` |
+| `GET /v1/screen` | `format=png|jpeg`, `maxWidth` (0 = full), `quality`, `region=x,y,w,h`, `space` |
+| `GET /v1/screen/size` | |
+| `GET /v1/screen/text`, `GET /v1/screen/find` | `text` (find), `region`, `space` |
+| `POST /v1/screen/wait` | one of `text`, `gone`, `stableMs`, `change`, `desktop`; `timeoutMs`, `screenshotAfter` |
+| `POST /v1/input/pointer` | `action` move|click|down|up|drag, `x`, `y`, `toX`/`toY`, `button`, `count`, `modifiers`, `space` |
+| `POST /v1/input/scroll` | `x`, `y` (optional), `dx`, `dy` (lines), `space` |
+| `POST /v1/input/key` | `{"keys": ["cmd+space", "return"]}` |
+| `POST /v1/input/type` | `{"text": "…", "delayMs": 15}` |
+| `POST /v1/input/batch` | `{"steps": [{"pointer": {…}}, {"type": {…}}, {"key": {…}}, {"wait": {…}}, {"sleepMs": 500}]}` |
+
+Input endpoints accept `"screenshotAfter": true` and then return the screenshot base64-encoded. Errors are
+JSON with an HTTP status: 400 bad request, 409 wrong state, 423 agents locked out, 504 timeout.
 
 ## Window
 
@@ -72,7 +123,7 @@ Endpoints so far: `GET /v1/status`, `POST /v1/power` (`stop`, `forceStop`, `paus
 | Input menu | Shared · View Only · Lock Agents Out |
 | View menu | Match Guest to Window Size · Restore Configured Resolution |
 
-While an agent sends input (P5), the window shows an orange border, an "agent" badge and a ghost cursor
+While an agent sends input, the window shows an orange border, an "agent" badge and a ghost cursor
 where it last clicked.
 
 ## Status
@@ -80,9 +131,10 @@ where it last clicked.
 Working: `doctor`, `storage`, `ipsw`, `create` (install + automatic admin account + region/settings + clean
 snapshot), `start` (background or `--foreground`, headless/window/fullscreen, resumes suspended VMs),
 `stop`, `restart`, `pause`, `resume`, `suspend`, `view`, `hide`, `status` (live), `list`, `info`, `logs`,
-`config`, `exec`, `ssh`, `snapshot`, `reset`, `delete`, the control socket, StorageGuard, input modes
-(`input-mode`, `start --view-only`, ⌃⌥⌘I) and the agent indicator (drawn; triggered by the P5 input API).
+`config` (incl. `apply`), `exec` (incl. `--gui`), `ssh`, `cp`, `clipboard`, `snapshot`, `reset`, `delete`,
+the control socket, StorageGuard, input modes (`input-mode`, `start --view-only`, ⌃⌥⌘I), the agent
+indicator, and the screen/input API (`screen`, `input`, `start --wait/--timing`; P5).
 
-Not yet: screenshot/click/typing API, MCP server and LLM skill, guest agent over vsock, keyboard layouts
-other than U.S., data-disk formatting in the guest, the settings window (`vmac ui`), the vmac network
-router. See PLAN.md milestones P5–P10.
+Not yet: MCP server and LLM skill (P6), the performance settings (P7, §12b), the settings window (`vmac
+ui`, P8), guest agent over vsock, keyboard layouts other than U.S., data-disk formatting in the guest, the
+vmac network router. See PLAN.md milestones.

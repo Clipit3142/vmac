@@ -9,11 +9,8 @@ import VMacCore
 @MainActor
 final class VMOverlayView: NSView {
     var inputMode: InputMode = .shared { didSet { window?.invalidateCursorRects(for: self); needsDisplay = true } }
-    /// Guest display size in pixels, for mapping agent coordinates into the view.
-    var guestPixels = CGSize(width: 1920, height: 1200)
-
     private var agentActive = false
-    private var ghost: CGPoint?        // in guest pixels
+    private var ghost: CGPoint?        // normalized (0…1 from the top left)
     private var fadeTask: Task<Void, Never>?
 
     override var isFlipped: Bool { true }   // guest coordinates have their origin at the top left
@@ -56,10 +53,10 @@ final class VMOverlayView: NSView {
 
     // MARK: agent activity
 
-    /// Called for every API input event. `guestPixel` is where the agent pointed, if it was a pointer event.
-    func noteAgentActivity(at guestPixel: CGPoint?) {
+    /// Called for every API input event. `norm` is where the agent pointed (0…1), if it was a pointer event.
+    func noteAgentActivity(at norm: CGPoint?) {
         agentActive = true
-        if let p = guestPixel { ghost = p }
+        if let p = norm { ghost = p }
         needsDisplay = true
         fadeTask?.cancel()
         fadeTask = Task { @MainActor [weak self] in
@@ -85,8 +82,7 @@ final class VMOverlayView: NSView {
         }
 
         if agentActive, let g = ghost {
-            let p = CGPoint(x: g.x * bounds.width / max(1, guestPixels.width),
-                            y: g.y * bounds.height / max(1, guestPixels.height))
+            let p = CGPoint(x: g.x * bounds.width, y: g.y * bounds.height)
             let r: CGFloat = 11
             let ring = NSBezierPath(ovalIn: NSRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
             accent.withAlphaComponent(0.25).setFill(); ring.fill()

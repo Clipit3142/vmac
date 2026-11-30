@@ -15,11 +15,19 @@ struct Start: AsyncParsableCommand {
     @Flag(name: .long, help: "Stay attached to this terminal; Ctrl-C stops the VM.") var foreground = false
     @Option(name: .long, help: "Who may send input: shared, api (view-only for you) or user (agents locked out).") var inputMode: InputMode?
     @Flag(name: .long, help: "Same as --input-mode api: watch an agent without bumping it.") var viewOnly = false
+    @Option(name: .long, help: "Return only once the guest is ready: running, ssh or desktop.") var wait: String?
+    @Flag(name: .long, help: "Wait for the desktop and print how long each start-up phase took.") var timing = false
     @OptionGroup var globals: Globals
 
     @MainActor
     func run() async throws {
         try await handle(json: globals.json) {
+            let t0 = Date()
+            var until: StartWait? = timing ? .desktop : nil
+            if let w = wait {
+                guard let v = StartWait(rawValue: w) else { throw VMacError(.usage, "--wait takes running, ssh or desktop") }
+                until = v
+            }
             let bundle = try globals.bundle()
             let cfg = try bundle.loadConfig()
             let mode: WindowMode = fullscreen ? .fullscreen : window ? .window : headless ? .headless : cfg.window.default
@@ -30,6 +38,15 @@ struct Start: AsyncParsableCommand {
             }
             try await HostLauncher.launch(bundle: bundle, name: cfg.name, mode: mode, recovery: recovery,
                                          inputMode: viewOnly ? .api : inputMode, json: globals.json)
+            guard let until else { return }
+            let resumed = (try? ControlClient(bundle: bundle).get("/v1/status").check().decode(HostStatus.self))?.restoredFromSuspend ?? false
+            let phases = try await StartupTimer.wait(bundle: bundle, cfg: cfg, since: t0, until: until)
+            if timing {
+                StartupTimer.record(bundle, phases: phases, resumed: resumed)
+                if globals.json { Output.json(Dictionary(uniqueKeysWithValues: phases)) } else { StartupTimer.print(phases, resumed: resumed) }
+            } else if !globals.json {
+                print("\(cfg.name) is ready (\(until.rawValue), \(String(format: "%.1f", phases.last!.1)) s)")
+            }
         }
     }
 }

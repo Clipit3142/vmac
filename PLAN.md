@@ -4,8 +4,9 @@ A Swift CLI (`vmac`) that creates and runs macOS virtual machines using Apple's 
 It offers an optional native window, a fullscreen "takeover" mode, resource caps with overrides, multi-drive
 storage, and a local automation API plus an MCP server so LLM agents can see and drive the VM.
 
-Status (2026-11-30): **P1–P3 done; P4 code-complete** (input modes, view-only overlay, ⌃⌥⌘I, agent
-indicator, resize menu items), pending a live QA pass with the VM's drive connected. See README "Status".
+Status (2026-11-30): **P1–P3 done; P4 code-complete** (pending a visual QA pass of the window and
+indicator); **P5 done** (screen/input API, OCR, typing, `cp`, `clipboard`, `exec --gui`, quick wins
+R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10.
 ✅ = verified on this machine.
 
 ---
@@ -372,6 +373,21 @@ can't, can't. This lines up with Claude Code's sandbox, which limits file access
 | POST | `/v1/window` | mode, inputMode |
 | GET | `/v1/events` | SSE: state, frames, input-mode, StorageGuard, download progress |
 
+**P5 findings (macOS 27.2 host and guest, verified live):**
+- `VZGraphicsDisplay._takeScreenshotWithCompletionHandler:` is a *restricted* operation: without Apple's
+  private `com.apple.private.virtualization` entitlement the VM service traps and the VM dies. Not used.
+- Frames come from the IOSurface in a `VZVirtualMachineView`'s `_VZFramebufferView` layer: no Screen
+  Recording permission, ~20 ms per screenshot. The view must be in an on-screen window, so headless VMs get
+  an invisible 1×1 pt capture window (needs a GUI login session on the host).
+- `_VZKeyboard` / `_VZScreenCoordinatePointingDevice` / `_VZScrollWheelEvent` work with the public
+  entitlement. Pointer locations are normalized 0…1 from the top left; buttons are a mask (1/2/4). Events
+  need ~80 ms gaps (settle, hold) or the guest merges them. A scroll delta of ~1.25 is one text line.
+- The guest picks its own HiDPI framebuffer (2048×1280 for a 1920×1200@144 display), so pixel math uses the
+  captured frame. The boot progress screen stays up ~20 s after Dock/Finder start; `wait desktop` detects it.
+- Vision splits monospaced text into words ("line" "41"); rows are re-joined, and `find` falls back to
+  near-miss matching (OCR reads "vmac" as "ymac"). Vision's `.fast` level is unusable on UI text.
+- `_VZVNCServer` isn't needed (and would listen on TCP); the plan's VNC/SCK fallbacks are dropped.
+
 Typing is layout-aware: a reverse keymap comes from `UCKeyTranslate` for the guest's configured layout.
 Characters that can't be typed go through the clipboard plus ⌘V. Screenshots for LLMs default to 1280 px
 wide, JPEG q80. Clicks in `shot` space map back through the last screenshot's scale.
@@ -406,7 +422,7 @@ and needs no download.
 
 ---
 
-## 12a. Settings window (P7, after the API and MCP)
+## 12a. Settings window (P8, after the API, MCP and performance work)
 
 A native SwiftUI window in VMac.app, opened with `vmac ui`. It adds to the CLI, never replaces it: both
 read and write the same `vmac.json` and share VMacCore's validation (Caps, Placer, config checks), so a
@@ -424,6 +440,87 @@ setting can't be valid in one and rejected in the other.
   - Create-only fields greyed out; "applies on restart" badges on fields that need a reboot.
 - **New VM:** a step-by-step `vmac create` that previews disk placement and caps before writing anything.
 - Built with the macOS design guidance (macOS 27 window chrome, Liquid Glass where it fits).
+
+---
+
+## 12b. Performance and optimization settings
+
+Goal: faster start (to a usable desktop / agent-ready guest) and a snappier running VM, especially on
+this Mac (8 GB RAM, VM disk on a USB flash drive). Rule: **measure before and after every change**; keep
+only what helps.
+
+### Baseline (measured on `dev`, boot disk on the SanDisk USB flash drive, 4 CPU / 4 GB)
+| What | Time |
+|---|---|
+| Cold start → SSH ready | 19 s (with `fsync` sync mode) |
+| Cold start → desktop drawn (`start --timing`) | 37–59 s (the host was swapping ~6 GB at the time) |
+| Screenshot / OCR / `exec` (shared SSH) | ~20 ms / ~0.3–0.5 s / ~0.2 s |
+| Suspend / resume | 6 s / 12 s (1.3 GB state file) |
+| Clean shutdown | 10–15 s |
+| `vmac create` (cached installer) | 19 min |
+| Drive: USB flash vs internal SSD | 2.7K vs 8.0K random-read IOPS; 100 vs 680 MB/s write |
+
+### Measuring (first, so every lever can be judged)
+- `vmac start --timing`: phase breakdown (config build, VZ start, guest boot, login, SSH/agent ready) logged
+  to host.log and kept in `.vmac/timings.json` for comparison.
+- `vmac perf`: current settings, last timings, host factors (memory pressure and swap, Low Power Mode,
+  thermal state, drive speed rank) and concrete suggestions ("move boot disk to internal: ~3× faster I/O").
+- `vmac perf bench`: repeatable run (cold start, resume, 20× exec latency, screenshot latency once P5 lands).
+
+### Levers
+| # | Lever | Helps | Expected effect (estimate, to verify) | Cost / risk |
+|---|---|---|---|---|
+| S1 | **Boot disk on the internal SSD**: `vmac disk move <drive>` (APFS copy + verify, snapshots move along); `perf` suggests it when space allows | start + run | biggest single win: ~3× random I/O | needs ~30–40 GB free internally |
+| S2 | Sync mode by drive (`fsync` on external) | run | done; fewer full flushes | small loss window on power cut |
+| S3 | Caching mode: compare `cached` vs `auto` on USB disks | start + run | host page cache serves repeat reads | uses host RAM; measure on 8 GB |
+| S4 | Suspend state file on the fastest drive with room | resume | faster resume; spares the tight internal disk when it's slower | — |
+| B1 | **Warm clean snapshot**: after setup, boot once more and wait until first-boot jobs settle (guest load average low for 60 s), then take `clean` | start after every `reset` | no first-boot housekeeping on each reset | +5–10 min once at create |
+| B2 | **Stop = suspend** (`performance.stopAction: suspend`): `vmac stop` suspends, `vmac start` resumes with apps still open; `stop --shutdown` for a real shutdown | start | 12 s instead of cold boot, and no relaunching apps | state file ≈ guest RAM on disk |
+| B3 | **Lean guest**: at setup, turn off non-essential background services that SIP allows (Siri and suggestions, Game Center, analytics submission, Apple Intelligence/model downloads where a setting exists, "reopen windows at login", Time Machine local snapshots) | start + run | less CPU/disk churn, especially in the first hours | each item verified on macOS 27; skip any SIP blocks |
+| B4 | **Instant readiness**: vmac-agent tells the host "logged in and idle" over vsock, so `start --wait ready` returns immediately instead of polling SSH every 2 s | start | 1–2 s less, and a precise "ready" | needs vmac-agent (P5) |
+| B5 | Pre-made templates: `create --from` clones a warm template in seconds (with P9) | create | minutes → seconds | disk space for one template |
+| R1 | **Memory balloon `auto`**: on host memory pressure (or guest idle) shrink the guest's memory via the balloon device and give it back when needed | run (host and guest) | keeps the 8 GB Mac out of swap | must confirm macOS guests honour the balloon |
+| R2 | CPU = performance cores by default (4 on M2); warn when spilling onto efficiency cores | run | steadier speed | already warned at create |
+| R3 | **Agent display size**: smaller display for headless agent VMs (e.g. 1440×900) | run + P5 | fewer pixels to render, capture and encode | less screen space in the guest |
+| R4 | Skip frame delivery when nobody is watching (no window, no screen API client) | run | less GPU/CPU while headless | hidden API (`setSuppressFrameUpdates`); keep a fallback |
+| R5 | Audio off for headless agent VMs | run | small CPU saving | — |
+| R6 | **Guest UI animations off** (window open/resize, Dock, Finder, Mission Control) | run | snappier UI, stable screenshots for agents | purely cosmetic |
+| R7 | **Command latency**: reuse SSH connections (ControlMaster/ControlPersist) now; vmac-agent's persistent vsock channel later | run (agents) | `vmac exec` from ~0.3–0.5 s to tens of ms per call | — |
+| R8 | Screenshot pipeline (P5): zero-copy IOSurface, GPU downscale, hardware JPEG, skip re-encoding unchanged frames | run (agents) | fast observe→act loops | part of P5 design |
+| R9 | Host warnings: Low Power Mode, thermal throttling, heavy swap shown in `status`/`perf` | diagnosis | explains slowness | — |
+
+Not possible with Virtualization.framework for macOS guests: NVMe disk controller (generic/Linux platform
+only), ASIF or other non-RAW disk formats for VM disks, CPU pinning or core QoS for the VM.
+
+### Settings shape
+```jsonc
+"performance": {
+  "profile": "balanced",       // agent | balanced | desktop | max | custom
+  "stopAction": "shutdown",    // shutdown | suspend
+  "balloon": "off",            // off | auto
+  "leanGuest": true,
+  "warmSnapshot": true,
+  "headlessFrames": "auto",    // auto | always
+  "sshReuse": true
+}
+```
+| Profile | For | Sets |
+|---|---|---|
+| `agent` | headless LLM-driven VMs | display 1440×900, audio off, stop = suspend, balloon auto, lean guest, animations off, frames only when watched |
+| `balanced` (default) | general use | current defaults + lean guest + animations off + SSH reuse |
+| `desktop` | you using it in a window | audio on, display follows window, stop = shutdown |
+| `max` | best speed regardless of space | as `agent` plus caching `cached` and a suggestion to move the disk to the fastest drive |
+
+`vmac create --profile agent`, `vmac config set performance.profile=desktop`, individual keys override the
+profile (profile becomes `custom`). The settings window (P8) gets a Performance tab showing the same values
+and the last measured timings.
+
+### Order of work
+1. Quick wins alongside P5 (they make the agent loop faster): `start --timing` ✅, R7 SSH reuse ✅, R6
+   animations off ✅ (`vmac config apply` re-applies it to existing VMs). Moved to P7: `vmac perf` and B1
+   warm snapshot (needs a fresh `create` to verify).
+2. Milestone **P7 Performance** (after MCP, before the settings window): profiles and the `performance`
+   block, B2 stop = suspend, B3 lean guest, S1 `disk move`, S3/S4, R1 balloon, R3–R5, R9, B4 with vmac-agent.
 
 ---
 
@@ -455,12 +552,13 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P2 | `create` end to end (provisioning, agent install, region, clean snapshot) | blank → logged-in admin desktop, `vmac exec -- sw_vers` works |
 | P3 | Host process + lifecycle + StorageGuard | VM survives terminal close; guard pauses on low space |
 | P4 | Window, fullscreen takeover, input modes, activity indicator | manual QA checklist |
-| P5 | Screen/input API, OCR, typing, exec/files/clipboard | integration test drives TextEdit |
+| P5 ✅ | Screen/input API, OCR, typing, exec/files/clipboard | TextEdit driven live through the CLI (typing, chords, drag-select, copy, scroll) |
 | P6 | MCP, skill, `llm install`, strict scope | Claude Code completes a task in the VM using only the skill |
-| P7 | Settings window (`vmac ui`, §12a) | every vmac.json setting editable with live caps; New VM flow matches `vmac create` |
-| P8 | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | — |
-| P9 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |
-| P10 | Docs, `--json` everywhere, polish | — |
+| P7 | Performance (§12b): profiles, stop = suspend, lean guest, `disk move`, balloon, `perf` | every lever measured before/after; cold start and resume faster than baseline |
+| P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` |
+| P9 | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | — |
+| P10 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |
+| P11 | Docs, `--json` everywhere, polish | — |
 
 P1 and the non-VM parts of P3–P6 can be built and unit-tested now. Anything that boots a VM waits for disk
 space.
@@ -476,5 +574,5 @@ space.
 | 8 GB host | 6 GB soft cap, memory-balloon device, one VM at a time |
 | Host disk fills under sparse images | reserve + StorageGuard auto-pause |
 | External drive unplugged while running | StorageGuard pauses the VM on unmount notice (DiskArbitration) and resumes on remount; crash-safe disk sync mode `full` for data disks |
-| NAT reaches host/LAN | documented; `network: none`; router milestone P8 |
+| NAT reaches host/LAN | documented; `network: none`; router milestone P10 |
 | Userspace TCP stack complexity | scoped as its own milestone; NAT stays available |
