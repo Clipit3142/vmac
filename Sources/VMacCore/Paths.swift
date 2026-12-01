@@ -43,7 +43,24 @@ public struct VMBundle: Sendable {
     public var machineIDURL: URL { dotDir.appendingPathComponent("machine-id.bin") }
     public var sshDir: URL { dotDir.appendingPathComponent("ssh") }
     public var sshKeyURL: URL { sshDir.appendingPathComponent("id_ed25519") }
-    public var stateURL: URL { dotDir.appendingPathComponent("state.vzvmsave") }
+    /// The suspended session's saved state. Usually in .vmac/, but suspend may put it on a faster or roomier
+    /// drive (PLAN.md §12b S4); .vmac/state.location then holds its absolute path.
+    public var stateURL: URL {
+        if let p = try? String(contentsOf: stateLocationURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), p.hasPrefix("/") {
+            return URL(fileURLWithPath: p)
+        }
+        return defaultStateURL
+    }
+    public var defaultStateURL: URL { dotDir.appendingPathComponent("state.vzvmsave") }
+    public var stateLocationURL: URL { dotDir.appendingPathComponent("state.location") }
+    public var hasSavedState: Bool { FileManager.default.fileExists(atPath: stateURL.path) }
+
+    /// Deletes the saved state wherever it is.
+    public func discardState() {
+        try? FileManager.default.removeItem(at: stateURL)
+        try? FileManager.default.removeItem(at: defaultStateURL)
+        try? FileManager.default.removeItem(at: stateLocationURL)
+    }
     public var snapshotsDir: URL { dotDir.appendingPathComponent("snapshots") }
     public var controlSocketURL: URL { dotDir.appendingPathComponent("control.sock") }
     public var pidURL: URL { dotDir.appendingPathComponent("host.pid") }

@@ -18,6 +18,7 @@ struct Start: AsyncParsableCommand {
     @Option(name: .long, help: "Host screen for the window: external, main, a number or a monitor name (see `vmac view --list-screens`).") var screen: String?
     @Option(name: .long, help: "Return only once the guest is ready: running, ssh or desktop.") var wait: String?
     @Flag(name: .long, help: "Wait for the desktop and print how long each start-up phase took.") var timing = false
+    @Flag(name: .long, help: "Throw away a suspended session and boot fresh.") var discardState = false
     @OptionGroup var globals: Globals
 
     @MainActor
@@ -33,6 +34,7 @@ struct Start: AsyncParsableCommand {
             let cfg = try bundle.loadConfig()
             let mode: WindowMode = fullscreen ? .fullscreen : window ? .window : headless ? .headless : cfg.window.default
             if let pid = bundle.runningPID { throw VMacError(.wrongState, "\(cfg.name) is already running (pid \(pid))", hint: mode == .headless ? nil : "show it with `vmac view`") }
+            if discardState { bundle.discardState() }
             if foreground {
                 // Become the host process in place: same terminal, Ctrl-C stops the VM.
                 try HostLauncher.execInPlace(bundle: bundle, mode: mode, recovery: recovery, inputMode: viewOnly ? .api : inputMode, screen: screen)
@@ -80,23 +82,25 @@ struct Restart: AsyncParsableCommand {
 enum HostLauncher {
     /// Spawns a detached host process and waits until it reports running (or fails).
     @MainActor
-    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil, json: Bool) async throws {
+    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil, json: Bool, quiet: Bool = false) async throws {
         // Fail fast with a clear message for the common cases instead of launching a doomed host.
         let cfg = try bundle.loadConfig()
         let drives = DriveScanner.scan()
         for disk in [cfg.storage.boot] + cfg.storage.data { _ = try bundle.resolve(disk, drives: drives) }
 
-        let resuming = FileManager.default.fileExists(atPath: bundle.stateURL.path) && !recovery
+        let resuming = bundle.hasSavedState && !recovery
+        if resuming && HostSession.isScreenLocked { throw HostSession.lockedResumeError(name) }
         let state = bundle.dotDir.appendingPathComponent("host.state")
         try? FileManager.default.removeItem(at: state)
         let logStart = (try? FileManager.default.attributesOfItem(atPath: bundle.hostLogURL.path)[.size] as? UInt64) ?? 0
         let pid = try spawn(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen)
-        if resuming && !json { Output.err("resuming suspended session…") }
+        if resuming && !json && !quiet { Output.err("resuming suspended session…") }
 
         let deadline = Date().addingTimeInterval(120)
         while Date() < deadline {
             let s = (try? String(contentsOf: state, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if s == "running" {
+                if quiet { return }
                 if json { Output.json(["name": name, "pid": "\(pid)", "mode": mode.rawValue, "resumed": "\(resuming)"]) }
                 else { print("\(name) \(resuming ? "resumed" : "started") (\(mode.rawValue), pid \(pid)); logs: vmac logs") }
                 return
@@ -191,6 +195,30 @@ enum PowerControl {
         return false
     }
 
+    /// `vmac stop`: suspends when the VM's stop action says so (unless shutdown/force), else shuts down.
+    /// Returns the resulting state ("suspended" or "stopped").
+    static func stopPerConfig(_ bundle: VMBundle, name: String, action: StopAction, shutdown: Bool, force: Bool,
+                              timeout: Int, quiet: Bool) async throws -> String {
+        if action == .suspend && !shutdown && !force {
+            try await suspend(bundle, name: name, timeout: max(timeout, 180))
+            if !quiet { print("\(name) suspended; `vmac start` resumes it (`vmac stop --shutdown` shuts down instead)") }
+            return "suspended"
+        }
+        try await stop(bundle, name: name, force: force, timeout: timeout, quiet: quiet)
+        return "stopped"
+    }
+
+    static func suspend(_ bundle: VMBundle, name: String, timeout: Int) async throws {
+        guard bundle.runningPID != nil else { throw VMacError(.wrongState, "\(name) isn't running") }
+        _ = try request(bundle, .suspend, fallbackSignal: SIGUSR2)
+        guard await waitForExit(bundle, timeout: timeout) else {
+            throw VMacError(.timeout, "\(name) is still suspending after \(timeout)s", hint: "see `vmac logs`")
+        }
+        guard bundle.hasSavedState else {
+            throw VMacError(.virtualization, "\(name) stopped but no saved state was written", hint: "see `vmac logs`")
+        }
+    }
+
     static func stop(_ bundle: VMBundle, name: String, force: Bool, timeout: Int, quiet: Bool) async throws {
         guard bundle.runningPID != nil else { throw VMacError(.wrongState, "\(name) isn't running") }
         _ = try request(bundle, force ? .forceStop : .stop, fallbackSignal: force ? SIGUSR1 : SIGTERM)
@@ -206,17 +234,25 @@ enum PowerControl {
 }
 
 struct Stop: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "Shut a VM down (graceful; --force cuts power).")
+    static let configuration = CommandConfiguration(
+        abstract: "Stop a VM: a clean shutdown, or a suspend if performance.stopAction is suspend.",
+        discussion: """
+        With `performance.stopAction: suspend` (the agent profile), stop saves the session and the next
+        `vmac start` resumes it with apps still open. --shutdown always shuts down; --force cuts power.
+        """)
     @Flag(name: .long, help: "Stop immediately, like pulling the plug.") var force = false
+    @Flag(name: .long, help: "Shut down even if the stop action is suspend.") var shutdown = false
     @Option(name: .long, help: "Seconds to wait.") var timeout: Int = 150
     @OptionGroup var globals: Globals
 
     func run() async throws {
         try await handle(json: globals.json) {
             let bundle = try globals.bundle()
-            let name = (try? bundle.loadConfig().name) ?? bundle.root.lastPathComponent
-            try await PowerControl.stop(bundle, name: name, force: force, timeout: timeout, quiet: globals.json)
-            if globals.json { Output.json(["name": name, "state": "stopped"]) }
+            let cfg = try? bundle.loadConfig()
+            let name = cfg?.name ?? bundle.root.lastPathComponent
+            let state = try await PowerControl.stopPerConfig(bundle, name: name, action: cfg?.performance.stopAction ?? .shutdown,
+                                                             shutdown: shutdown, force: force, timeout: timeout, quiet: globals.json)
+            if globals.json { Output.json(["name": name, "state": state]) }
         }
     }
 }
@@ -238,7 +274,7 @@ struct Resume: AsyncParsableCommand {
     func run() async throws {
         try await handle(json: globals.json) {
             let b = try globals.bundle()
-            if b.runningPID == nil, FileManager.default.fileExists(atPath: b.stateURL.path) {
+            if b.runningPID == nil, b.hasSavedState {
                 throw VMacError(.wrongState, "this VM is suspended, not paused", hint: "`vmac start` resumes it")
             }
             let r = try PowerControl.request(try runningBundle(globals), .resume, fallbackSignal: nil)
@@ -257,13 +293,7 @@ struct Suspend: AsyncParsableCommand {
         try await handle(json: globals.json) {
             let b = try runningBundle(globals)
             let name = (try? b.loadConfig().name) ?? "VM"
-            _ = try PowerControl.request(b, .suspend, fallbackSignal: SIGUSR2)
-            guard await PowerControl.waitForExit(b, timeout: timeout) else {
-                throw VMacError(.timeout, "\(name) is still suspending after \(timeout)s", hint: "see `vmac logs`")
-            }
-            guard FileManager.default.fileExists(atPath: b.stateURL.path) else {
-                throw VMacError(.virtualization, "\(name) stopped but no saved state was written", hint: "see `vmac logs`")
-            }
+            try await PowerControl.suspend(b, name: name, timeout: timeout)
             globals.json ? Output.json(["name": name, "state": "suspended"]) : print("\(name) suspended; `vmac start` resumes it")
         }
     }
@@ -384,7 +414,7 @@ struct VMStatus: Encodable {
         let c = try b.loadConfig()
         let pid = b.runningPID
         let live = pid != nil ? try? ControlClient(bundle: b).get("/v1/status", timeout: 3).check().decode(HostStatus.self) : nil
-        let suspended = FileManager.default.fileExists(atPath: b.stateURL.path)
+        let suspended = b.hasSavedState
         let state: String
         if let l = live { state = l.state }
         else if pid != nil { state = (try? String(contentsOf: b.dotDir.appendingPathComponent("host.state"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "running" }
@@ -499,6 +529,7 @@ struct Delete: ParsableCommand {
                 guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
             }
             let fm = FileManager.default
+            b.discardState()
             for d in [c.storage.boot] + c.storage.data where d.volumeUUID != nil {
                 if let url = try? b.resolve(d, drives: drives) { try? fm.removeItem(at: url.deletingLastPathComponent()) }
                 else { Output.err("note: drive '\(d.drive)' isn't connected; its disk image stays there") }

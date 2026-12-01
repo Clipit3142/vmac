@@ -30,7 +30,7 @@ vmac exec --gui -- open -a TextEdit # run inside the logged-in desktop session (
 vmac ssh                            # interactive shell
 vmac cp notes.txt vm:Desktop/       # copy a file in (or out: vmac cp vm:/tmp/log.txt .)
 vmac clipboard get / set "text"     # guest clipboard
-vmac stop                           # graceful shutdown (--force cuts power)
+vmac stop                           # graceful shutdown, or suspend if performance.stopAction=suspend (--shutdown, --force)
 vmac restart                        # clean shutdown + start, same window mode
 vmac pause / vmac resume            # freeze the CPU in memory / continue
 vmac suspend                        # save full state to disk and quit; `vmac start` continues where it left off
@@ -44,6 +44,31 @@ vmac config set memory=6G cpu=4     # applies on next start; caps checked
 vmac config apply                   # re-apply region and guest defaults to the running VM
 vmac delete                         # remove disks, snapshots, password
 ```
+
+### Performance
+
+```bash
+vmac perf                           # settings, last start/resume times, host memory/power, suggestions
+vmac perf bench                     # ~4 min: idle load, exec/screenshot/OCR latency, suspend/resume, cold start
+vmac perf profiles                  # agent | balanced (default) | desktop, and what each sets
+vmac create bot --profile agent     # or later: vmac config set performance.profile=agent
+vmac disk list                      # each disk: size, space used, drive
+vmac disk move internal             # move the boot disk (and its snapshots) to a faster drive
+```
+
+- A profile writes concrete values into `vmac.json` (display, audio, window, stop action); editing one of
+  them by hand makes the profile `custom`. `agent`: no audio, `vmac stop` suspends, headless.
+- `performance.stopAction: suspend`: `vmac stop` (and closing the window, and MCP `vm_stop`) saves the
+  session; `vmac start` resumes it with apps still open (about 11–14 s instead of a 30–55 s cold start on a
+  USB drive). `vmac stop --shutdown` always shuts down. The saved state goes on the fastest drive the VM
+  already uses that has room for its memory (`performance.stateDrive` picks one).
+- macOS only resumes a saved session while you're logged in and the Mac is **unlocked**; while it's locked
+  `vmac start` refuses and keeps the session (`--discard-state` boots fresh instead).
+- `performance.leanGuest` (on in every profile) turns off Siri, suggestions, Game Center, analytics, Time
+  Machine, window restoring and crash dialogs in the guest; `vmac config apply` applies it to an existing VM.
+- `vmac create` boots the new VM once more and waits for first-boot jobs to settle before taking the `clean`
+  snapshot, so every `vmac reset` starts settled (`--no-warm-snapshot` skips it).
+- On an 8 GB Mac, host memory pressure dominates everything: `vmac perf` shows it; quit other apps.
 
 ### Screen and input (for scripts and LLM agents)
 
@@ -167,8 +192,9 @@ snapshot), `start` (background or `--foreground`, headless/window/fullscreen, re
 `config` (incl. `apply`), `exec` (incl. `--gui`), `ssh`, `cp`, `clipboard`, `snapshot`, `reset`, `delete`,
 the control socket, StorageGuard, input modes (`input-mode`, `start --view-only`, ⌃⌥⌘I), the agent
 indicator, the screen/input API (`screen`, `input`, `start --wait/--timing`; P5), and the MCP server and
-skill (`mcp`, `llm install|uninstall|prompt`; P6).
+skill (`mcp`, `llm install|uninstall|prompt`; P6), and performance (`perf`, `perf bench`, profiles,
+stop = suspend, lean guest, warm clean snapshot, `disk list|move`; P7).
 
-Not yet: the performance settings (P7, §12b), the settings window (`vmac
+Not yet: the settings window (`vmac
 ui`, P8), guest agent over vsock, keyboard layouts other than U.S., data-disk formatting in the guest, the
 vmac network router. See PLAN.md milestones.

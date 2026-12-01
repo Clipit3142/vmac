@@ -16,7 +16,8 @@ public enum LLMGuide {
     find_text return coordinates in the same space, so you can click their centers directly.
     Prefer run_command (a shell in the guest, as the VM's admin user) over clicking whenever the task can be \
     done from a shell: it's faster and exact. Use open to launch apps or URLs.
-    If the VM is stopped, vm_start boots it and waits for the desktop (about a minute).
+    If the VM is stopped, vm_start boots it and waits for the desktop (about a minute, or seconds when it \
+    resumes a suspended session).
     """
 
     /// The skill body (SKILL.md without its front matter).
@@ -77,6 +78,9 @@ public enum LLMGuide {
       and dismiss it. Click "Don't Allow" on privacy prompts unless the task needs the permission.
     - VM stopped or unresponsive → `vm_status`, then `vm_start` (waits for the desktop) or
       `vm_stop` + `vm_start`. `vm_stop` with `force: true` cuts power (unsaved work in the VM is lost).
+    - Some VMs suspend on `vm_stop` (stop action "suspend"): `vm_start` then resumes in seconds with apps
+      still open. Pass `shutdown: true` for a real shutdown. If `vm_start` says the Mac is locked, a saved
+      session can't be resumed until the user unlocks it: tell the user rather than discarding anything.
 
     ## Without MCP (CLI)
     Run from this folder, prefixed with `VMAC_SCOPE=strict` so only VMs here are reachable:

@@ -78,7 +78,9 @@ public final class VMRunner: NSObject, VZVirtualMachineDelegate {
     public func restoreState(from url: URL) async throws {
         stopped = false
         do { try await vm.restoreMachineStateFrom(url: url) } catch {
-            throw VMacError(.virtualization, "couldn't restore the saved state: \(error.localizedDescription)")
+            let ns = error as NSError
+            let under = (ns.userInfo[NSUnderlyingErrorKey] as? NSError).map { " [\($0.domain) \($0.code)]" } ?? ""
+            throw VMacError(.virtualization, "couldn't restore the saved state: \(error.localizedDescription) (\(ns.domain) \(ns.code))\(under)")
         }
         try await vm.resume()
     }

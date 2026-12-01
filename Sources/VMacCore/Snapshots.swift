@@ -50,7 +50,7 @@ public struct Snapshots: Sendable {
                 throw VMacError(.storage, "snapshot '\(name)' is incomplete: \(i.snapshot.path) is missing")
             }
         }
-        try? FileManager.default.removeItem(at: bundle.stateURL) // a saved state no longer matches the disks
+        bundle.discardState() // a saved state no longer matches the disks
         for i in try items(name, cfg: cfg, drives: drives) {
             let tmp = i.source.appendingPathExtension("restoring")
             try? FileManager.default.removeItem(at: tmp)

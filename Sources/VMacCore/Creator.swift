@@ -20,7 +20,9 @@ public struct Creator {
         public var region = RegionSpec()
         public var network: NetworkMode = .nat
         public var shares: [ShareSpec] = []
-        public var audio = true
+        public var audio: Bool?                  // nil = what the profile says
+        public var profile: PerfProfile = .balanced
+        public var warmSnapshot = true
         public var appearance: String?
         public var automationDefaults = true
         public var keepIPSW = false
@@ -110,9 +112,11 @@ public struct Creator {
         var cfg = VMConfig(name: req.name)
         cfg.cpu = req.cpu ?? max(minCPU, caps.defaultCPU)
         cfg.memory = req.memory ?? max(minMem, caps.defaultMemory)
+        cfg.apply(profile: req.profile)   // explicit flags below win over the profile's values
         if let d = req.display {
             if d.isNative, let s = caps.host.largestScreen {
                 cfg.display.width = s.width; cfg.display.height = s.height
+                cfg.display.autoResize = true
             } else if !d.isNative {
                 cfg.display.width = d.width; cfg.display.height = d.height
                 if let p = d.ppi { cfg.display.ppi = p }
@@ -135,7 +139,7 @@ public struct Creator {
         cfg.network.mode = req.network
         cfg.network.mac = MachineBuilder.randomMAC()
         cfg.shares = req.shares
-        cfg.audio.output = req.audio
+        if let a = req.audio { cfg.audio.output = a }
         cfg.user.fullName = req.fullName ?? "Admin"
         cfg.user.sudoNoPassword = req.sudoNoPassword
         cfg.region = req.region
@@ -153,8 +157,11 @@ public struct Creator {
             log("note: boot disk is on an external drive, so disk sync is 'fsync' for speed (`vmac config set storage.sync=full` for maximum safety)")
         }
 
+        cfg.performance.warmSnapshot = req.warmSnapshot
+        cfg.relabelProfile()
+
         if req.dryRun {
-            log("dry run: would create \(root.path) with \(cfg.cpu) CPU, \(cfg.memory) RAM, \(cfg.display.width)x\(cfg.display.height)@\(cfg.display.ppi)")
+            log("dry run: would create \(root.path) with \(cfg.cpu) CPU, \(cfg.memory) RAM, \(cfg.display.width)x\(cfg.display.height)@\(cfg.display.ppi), profile \(cfg.performance.profile.rawValue)")
             return bundle
         }
 
@@ -199,6 +206,10 @@ public struct Creator {
         try await provision(bundle: bundle, cfg: cfg, creds: creds, drives: drives)
         try Data().write(to: bundle.provisionedMarkerURL)
 
+        if cfg.performance.warmSnapshot && cfg.network.mode == .nat {
+            try await warmUp(bundle: bundle, cfg: cfg, creds: creds, drives: drives)
+        }
+
         log("taking 'clean' snapshot…")
         try Snapshots(bundle).create("clean", cfg: cfg, drives: drives)
 
@@ -211,14 +222,7 @@ public struct Creator {
 
     func diskSpec(_ item: Placement.Item, homeDrive: Drive, vm: VMConfig, fileName: String) -> DiskSpec {
         var spec = DiskSpec(size: item.size, drive: item.drive.name, label: item.label)
-        if item.drive.volumeUUID == homeDrive.volumeUUID {
-            spec.path = ".vmac/\(fileName)"
-        } else {
-            let abs = Paths.storageRoot(on: item.drive).appendingPathComponent(vm.uuid.uuidString).appendingPathComponent(fileName).path
-            let mount = item.drive.mountPath == "/" ? "" : item.drive.mountPath
-            spec.volumeUUID = item.drive.volumeUUID
-            spec.path = String(abs.dropFirst(mount.count + 1))
-        }
+        spec.place(on: item.drive, home: homeDrive, vmUUID: vm.uuid, fileName: fileName)
         return spec
     }
 
@@ -292,6 +296,48 @@ public struct Creator {
         }
     }
 
+    /// B1 (PLAN.md §12b): one more boot after setup, waiting until the guest's first-boot jobs quiet down, so
+    /// the `clean` snapshot (and every `vmac reset`) starts from a settled system instead of replaying them.
+    func warmUp(bundle: VMBundle, cfg: VMConfig, creds: Credentials, drives: [Drive]) async throws {
+        log("warm-up boot: letting first-boot jobs settle before the clean snapshot (up to 15 min)…")
+        let runner = VMRunner(bundle: bundle, configuration: try MachineBuilder.build(bundle, config: cfg, drives: drives))
+        let t0 = Date()
+        try await runner.start()
+        func elapsed() -> Int { Int(Date().timeIntervalSince(t0)) }
+        let deadline = Date().addingTimeInterval(15 * 60)
+        var ssh: GuestSSH?
+        while ssh == nil, Date() < deadline {
+            if !runner.isRunning { throw VMacError(.virtualization, "VM stopped during the warm-up boot") }
+            if let ip = GuestNet.ipAddress(forMAC: cfg.network.mac), GuestNet.isPortOpen(ip, port: 22) {
+                let s = GuestSSH(bundle: bundle, host: ip, username: cfg.user.username)
+                if (try? s.run("pgrep -x Dock && pgrep -x Finder"))?.status == 0 { ssh = s }
+            }
+            if ssh == nil { try await Task.sleep(for: .seconds(3)) }
+        }
+        guard let ssh else {
+            log("note: the warm-up boot didn't reach the desktop; snapshotting without it")
+            await runner.forceStop()
+            return
+        }
+        log("  desktop after \(elapsed()) s")
+        // Quiet = 1-minute load average under half the CPUs (at least 1.5) for four samples in a row (60 s).
+        let quiet = max(1.5, Double(cfg.cpu) / 2)
+        var calm = 0, lastLog = 0
+        while Date() < deadline, calm < 4 {
+            try await Task.sleep(for: .seconds(15))
+            let out = (try? ssh.run("sysctl -n vm.loadavg"))?.stdout ?? ""
+            let load = out.split(whereSeparator: { " {}\n".contains($0) }).compactMap { Double($0) }.first ?? .infinity
+            calm = load < quiet ? calm + 1 : 0
+            if elapsed() - lastLog >= 60, load.isFinite { log(String(format: "  load %.1f after %d s", load, elapsed())); lastLog = elapsed() }
+        }
+        log(calm >= 4 ? "  settled after \(elapsed()) s" : "  still busy after 15 min; snapshotting anyway")
+        _ = try? ssh.run("sudo -S -p '' shutdown -h now", input: Data((creds.password + "\n").utf8))
+        if !(await runner.waitUntilStopped(timeout: 180)) {
+            log("guest didn't shut down in time; forcing stop")
+            await runner.forceStop()
+        }
+    }
+
     public static func validateName(_ name: String) throws {
         let ok = !name.isEmpty && name.count <= 63 && name.first!.isLetter
             && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
@@ -301,13 +347,13 @@ public struct Creator {
 
 /// One-line progress bar for terminals; plain lines otherwise.
 @MainActor
-final class ProgressPrinter {
+public final class ProgressPrinter {
     let label: String
     var lastPct = -1
     let tty = isatty(STDERR_FILENO) != 0
-    init(label: String) { self.label = label }
+    public init(label: String) { self.label = label }
 
-    func update(_ f: Double) {
+    public func update(_ f: Double) {
         let pct = Int(f * 100)
         guard pct != lastPct else { return }
         lastPct = pct
@@ -320,7 +366,7 @@ final class ProgressPrinter {
         }
     }
 
-    func finish() { if tty { FileHandle.standardError.write(Data("\n".utf8)) } }
+    public func finish() { if tty { FileHandle.standardError.write(Data("\n".utf8)) } }
 }
 
 /// Memory promised to VMs whose host process is alive (for caps).

@@ -138,13 +138,15 @@ struct MCPTools: Sendable {
 
     var vmStop: MCPTool {
         MCPTool(name: "vm_stop", title: "Stop VM",
-                description: "Shut the VM down cleanly (apps may ask to save; power is cut after 90 s). force: true cuts power at once and loses unsaved work in the VM.",
-                properties: Self.props(["force": Self.bool("Cut power immediately.")]), destructive: true) { a in
+                description: "Stop the VM. Shuts it down cleanly (apps may ask to save; power is cut after 90 s), or suspends it if the VM's stop action is suspend (vm_start then resumes with apps still open). shutdown: true always shuts down; force: true cuts power at once and loses unsaved work in the VM.",
+                properties: Self.props(["force": Self.bool("Cut power immediately."), "shutdown": Self.bool("Shut down even if the stop action is suspend.")]),
+                destructive: true) { a in
             let b = try scope.bundle(a)
             let cfg = try b.loadConfig()
             guard b.runningPID != nil else { return .text("\(cfg.name) isn't running") }
-            try await PowerControl.stop(b, name: cfg.name, force: a.bool("force") == true, timeout: 150, quiet: true)
-            return .text("\(cfg.name) stopped")
+            let state = try await PowerControl.stopPerConfig(b, name: cfg.name, action: cfg.performance.stopAction, shutdown: a.bool("shutdown") == true,
+                                                             force: a.bool("force") == true, timeout: 150, quiet: true)
+            return .text(state == "suspended" ? "\(cfg.name) suspended (vm_start resumes it)" : "\(cfg.name) stopped")
         }
     }
 

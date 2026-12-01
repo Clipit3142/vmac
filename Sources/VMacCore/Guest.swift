@@ -206,6 +206,9 @@ public enum GuestSetupScript {
 
             """
         }
+        if cfg.performance.leanGuest {
+            s += leanGuest
+        }
         if cfg.user.sudoNoPassword {
             s += """
 
@@ -223,6 +226,30 @@ public enum GuestSetupScript {
         """
         return s
     }
+
+    /// Background services a disposable VM doesn't need (PLAN.md §12b B3), as real preference switches.
+    /// Checked on a macOS 27.2 guest: `launchctl disable` of Apple's own agents (Siri, media analysis,
+    /// suggestions, Apple Intelligence) is undone by launchd with SIP on, even within the same boot, so those
+    /// can't be turned off from inside a SIP-protected guest and aren't attempted.
+    static let leanGuest = """
+
+    # Lean guest (PLAN.md §12b B3): fewer background jobs eating CPU and disk.
+    try "siri off"              as_user defaults write com.apple.assistant.support "Assistant Enabled" -bool false
+    try "siri data sharing off" as_user defaults write com.apple.assistant.support "Siri Data Sharing Opt-In Status" -int 2
+    try "siri menu off"         as_user defaults write com.apple.Siri StatusMenuVisible -bool false
+    try "lookup suggestions off" as_user defaults write com.apple.lookup.shared LookupSuggestionsDisabled -bool true
+    try "game center off"       as_user defaults write com.apple.gamed Disabled -bool true
+    try "reopen windows off"    as_user defaults write com.apple.loginwindow TALLogoutSavesState -bool false
+    try "relaunch apps off"     as_user defaults write com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false
+    try "app window restore off" as_user defaults write -g NSQuitAlwaysKeepsWindows -bool false
+    try "crash dialogs off"     as_user defaults write com.apple.CrashReporter DialogType none
+    try "handoff off"           as_user defaults -currentHost write com.apple.coreservices.useractivityd ActivityAdvertisingAllowed -bool false
+    try "analytics off"         defaults write "/Library/Application Support/CrashReporter/DiagnosticMessagesHistory.plist" AutoSubmit -bool false
+    try "app analytics off"     defaults write "/Library/Application Support/CrashReporter/DiagnosticMessagesHistory.plist" ThirdPartyDataSubmit -bool false
+    try "time machine off"      tmutil disable
+    try "update checks off"     defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false
+
+    """
 
     /// Single-quotes a value for bash.
     static func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }

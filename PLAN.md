@@ -7,7 +7,8 @@ storage, and a local automation API plus an MCP server so LLM agents can see and
 Status (2026-11-30): **P1–P4 done** (QA'd by the user; follow-ups: ⌃⌥⌘ host shortcuts, external-monitor
 takeover, faster `stop` after a drive loss); **P5 done** (screen/input API, OCR, typing, `cp`, `clipboard`, `exec --gui`, quick wins
 R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10. **P6 done** (`vmac mcp`,
-`llm install`, strict scope; findings in §12).
+`llm install`, strict scope; findings in §12). **P7 done** (`perf`, profiles, stop = suspend, `disk move`;
+results in §12b).
 ✅ = verified on this machine.
 
 ---
@@ -518,35 +519,56 @@ only what helps.
 Not possible with Virtualization.framework for macOS guests: NVMe disk controller (generic/Linux platform
 only), ASIF or other non-RAW disk formats for VM disks, CPU pinning or core QoS for the VM.
 
-### Settings shape
+### Settings shape (as built in P7)
 ```jsonc
 "performance": {
-  "profile": "balanced",       // agent | balanced | desktop | max | custom
+  "profile": "balanced",       // agent | balanced | desktop | custom
   "stopAction": "shutdown",    // shutdown | suspend
-  "balloon": "off",            // off | auto
   "leanGuest": true,
-  "warmSnapshot": true,
-  "headlessFrames": "auto",    // auto | always
-  "sshReuse": true
+  "warmSnapshot": true,        // used by `create`
+  "headlessFrames": "always",  // always | auto (release the capture view when no screen requests come)
+  "stateDrive": "auto"         // where suspend writes the saved state
 }
 ```
 | Profile | For | Sets |
 |---|---|---|
-| `agent` | headless LLM-driven VMs | display 1440×900, audio off, stop = suspend, balloon auto, lean guest, animations off, frames only when watched |
-| `balanced` (default) | general use | current defaults + lean guest + animations off + SSH reuse |
-| `desktop` | you using it in a window | audio on, display follows window, stop = shutdown |
-| `max` | best speed regardless of space | as `agent` plus caching `cached` and a suggestion to move the disk to the fastest drive |
+| `agent` | headless LLM-driven VMs | display 1440×900 @ 100 ppi (no auto-resize), audio off, stop = suspend, headless |
+| `balanced` (default) | general use | display 1920×1200 @ 144, audio on, stop = shutdown, headless |
+| `desktop` | you using it in a window | as balanced, but opens in a window |
 
-`vmac create --profile agent`, `vmac config set performance.profile=desktop`, individual keys override the
-profile (profile becomes `custom`). The settings window (P8) gets a Performance tab showing the same values
-and the last measured timings.
+All profiles keep lean guest on. A profile writes concrete values into vmac.json; editing one by hand makes it
+`custom`. `max` (agent + host caching) was dropped: `cached` measured slower (S3). `balloon` and `sshReuse`
+were dropped too (R1 hangs the guest; SSH reuse is always on). The settings window (P8) gets a Performance
+tab showing the same values and the last measured timings.
+
+### P7 results (measured on `dev`, boot disk on the USB flash drive, 8 GB host swapping 5–7 GB throughout)
+| # | Lever | Result | Decision |
+|---|---|---|---|
+| — | `vmac perf`, `perf bench`, `perf profiles` | bench: idle CPU/load 80 s after boot, exec/screenshot/OCR latency, suspend, resume, shutdown, cold start; history in .vmac/bench.json | ✅ |
+| B2 | stop = suspend | `vmac stop` 10 s, `vmac start` resumes in 11–14 s to desktop (vs 28–56 s cold) with apps open; state file 1.4 GB for 4 GB RAM | ✅ agent profile |
+| — | resume while the Mac is locked | VZ fails the restore with "permission denied" (VZErrorDomain 12) while the screen is locked; saving still works. Old code then deleted the state and cold-booted. Now `start` refuses and keeps the session (`--discard-state` overrides) | ✅ (to confirm unlocked) |
+| S4 | state file placement | fastest drive the VM uses with room for its memory, or `stateDrive`; pointer in .vmac/state.location | ✅ |
+| B3 | lean guest | 14 preference switches apply (Siri, suggestions, Game Center, analytics, Time Machine, window restore, crash dialogs, handoff, update checks). `launchctl disable` of Apple's agents (Siri, media/photo analysis, suggestd, intelligence*, duetexpertd) is reset by launchd with SIP on, even within the same boot, so the big post-boot CPU users can't be turned off. Post-boot load unchanged within noise | ✅ kept (harmless), no measurable gain |
+| S1 | `disk move` | sparse copy (SEEK_DATA/HOLE, zero chunks skipped, F_NOCACHE), verify, snapshots rebuilt as clone + changed chunks (stay shared). Tested both ways with a throwaway VM; dev's 32 GB boot disk doesn't fit the internal SSD's 7 GB usable, so `perf` explains that instead | ✅ |
+| S3 | caching `cached` vs `auto` (USB) | cold start to desktop 46–48 s cached vs 28–36 s auto (host page cache competes with an 8 GB host) | ❌ keep auto |
+| R1 | balloon | shrinking the target (4 → 2 GB, and 4 → 3 GB) hangs a macOS 27.2 guest for good, even after restoring the target | ❌ removed; device stays configured (unused) so saved states remain valid |
+| R3 | agent display | at 144 ppi the guest picks 2048×1280 px = 1024×640 pt regardless of the configured size; at 100 ppi it renders 1440×900 at 1×: screenshot 20 → 14 ms, OCR 138 → 106 ms, more room | ✅ agent: 1440×900 @ 100 |
+| R4 | release frames when idle | ~0.2% host CPU saved, +140 ms on the next screenshot | ❌ default `always`, `auto` opt-in |
+| R5 | audio off for agents | in agent profile (not separately measurable) | ✅ |
+| R9 | host warnings | memory pressure, swap, Low Power Mode, thermal in `perf` and `perf bench` | ✅ |
+| B1 | warm clean snapshot | fresh `create --profile agent` (31 min total): the warm-up boot (what every reset replayed before) reached the desktop in 61 s and needed 875 s for load < 2; booting from the warm `clean` reached it in 32 s and was quiet after ~290 s | ✅ default on (`create --no-warm-snapshot` skips) |
+| B4 | instant readiness via vmac-agent | needs vmac-agent (not built yet) | later |
+
+Other findings: guest post-boot load falls from ~7 to <1 within ~4 min of a cold boot on this guest (it was
+~40 at 80 s in the first runs of the night, before the guest had finished one-off jobs). Host memory pressure
+moves every number by tens of percent; `perf bench` records host state with each run for that reason.
 
 ### Order of work
 1. Quick wins alongside P5 (they make the agent loop faster): `start --timing` ✅, R7 SSH reuse ✅, R6
    animations off ✅ (`vmac config apply` re-applies it to existing VMs). Moved to P7: `vmac perf` and B1
    warm snapshot (needs a fresh `create` to verify).
-2. Milestone **P7 Performance** (after MCP, before the settings window): profiles and the `performance`
-   block, B2 stop = suspend, B3 lean guest, S1 `disk move`, S3/S4, R1 balloon, R3–R5, R9, B4 with vmac-agent.
+2. Milestone **P7 Performance** ✅: profiles and the `performance` block, B2 stop = suspend, B3 lean guest,
+   S1 `disk move`, S3/S4, R1 balloon (rejected), R3–R5, R9, B1 warm snapshot. B4 waits for vmac-agent.
 
 ---
 
@@ -580,7 +602,7 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P4 | Window, fullscreen takeover, input modes, activity indicator | manual QA checklist |
 | P5 ✅ | Screen/input API, OCR, typing, exec/files/clipboard | TextEdit driven live through the CLI (typing, chords, drag-select, copy, scroll) |
 | P6 ✅ | MCP, skill, `llm install`, strict scope | Claude Code completes a task in the VM using only the skill (Sonnet, Bash blocked: Calculator 1234×5678 → 7,006,652 in 28 s) |
-| P7 | Performance (§12b): profiles, stop = suspend, lean guest, `disk move`, balloon, `perf` | every lever measured before/after; cold start and resume faster than baseline |
+| P7 ✅ | Performance (§12b): profiles, stop = suspend, lean guest, `disk move`, balloon, `perf` | every lever measured (§12b P7 results); resume 11–14 s vs 28–56 s cold start; balloon and host caching rejected on measurement |
 | P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` |
 | P9 | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | — |
 | P10 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |

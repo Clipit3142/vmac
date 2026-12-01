@@ -26,13 +26,14 @@ public struct VMConfig: Codable, Sendable, Equatable {
     public var region: RegionSpec = .init()
     public var guest: GuestSpec = .init()
     public var window: WindowSpec = .init()
+    public var performance: PerformanceSpec = .init()
     public var overrides: Overrides = .init()
 
     public init(name: String) { self.name = name }
 
     enum CodingKeys: String, CodingKey {
         case version, name, uuid, macos, cpu, memory, storage, display, graphics, network, audio,
-             keyboard, pointer, shares, clipboard, user, region, guest, window, overrides
+             keyboard, pointer, shares, clipboard, user, region, guest, window, performance, overrides
     }
 
     public init(from decoder: Decoder) throws {
@@ -57,6 +58,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         d.region = try c.decodeIfPresent(RegionSpec.self, forKey: .region) ?? d.region
         d.guest = try c.decodeIfPresent(GuestSpec.self, forKey: .guest) ?? d.guest
         d.window = try c.decodeIfPresent(WindowSpec.self, forKey: .window) ?? d.window
+        d.performance = try c.decodeIfPresent(PerformanceSpec.self, forKey: .performance) ?? d.performance
         d.overrides = try c.decodeIfPresent(Overrides.self, forKey: .overrides) ?? d.overrides
         self = d
     }
@@ -107,6 +109,21 @@ public struct DiskSpec: Codable, Sendable, Equatable {
 
     public init(size: ByteSize, drive: String = "auto", label: String? = nil) {
         self.size = size; self.drive = drive; self.label = label
+    }
+
+    /// Points this disk at `fileName` on `drive`: inside the VM folder (.vmac/) when that's the VM folder's
+    /// drive, else in that drive's vmac storage folder, found by volume UUID.
+    public mutating func place(on drive: Drive, home: Drive, vmUUID: UUID, fileName: String) {
+        self.drive = drive.name
+        if drive.volumeUUID == home.volumeUUID {
+            volumeUUID = nil
+            path = ".vmac/\(fileName)"
+        } else {
+            let abs = Paths.storageRoot(on: drive).appendingPathComponent(vmUUID.uuidString).appendingPathComponent(fileName).path
+            let mount = drive.mountPath == "/" ? "" : drive.mountPath
+            volumeUUID = drive.volumeUUID
+            path = String(abs.dropFirst(mount.count + 1))
+        }
     }
 
     enum CodingKeys: String, CodingKey { case size, drive, volumeUUID, path, label, readOnly }

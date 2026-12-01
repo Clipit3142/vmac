@@ -12,6 +12,7 @@ struct Create: AsyncParsableCommand {
           vmac create dev
           vmac create big --memory 6G --disk 120G --display 2560x1600@144
           vmac create tiny --disk 50G --drives ed256gb --locale it_IT --timezone Europe/Rome
+          vmac create bot --profile agent      # headless agent VM: small display, stop = suspend
         """
     )
 
@@ -42,6 +43,8 @@ struct Create: AsyncParsableCommand {
     @Option(help: "nat or none.") var network: NetworkMode = .nat
     @Option(help: "Share a host folder: PATH[:rw] (read-only unless :rw), repeatable.") var share: [String] = []
     @Flag(help: "No audio device.") var noAudio = false
+    @Option(help: "Performance profile: agent, balanced (default) or desktop (see `vmac perf profiles`).") var profile: PerfProfile = .balanced
+    @Flag(help: "Skip the warm-up boot before the clean snapshot (saves 5–15 min; every reset then replays first-boot jobs).") var noWarmSnapshot = false
 
     @Option(help: "Lift a soft cap: cpu, memory, disk, display, non-apfs-disks. Repeatable.") var override: [String] = []
     @Flag(help: "Keep the installer after creating (faster next create).") var keepIpsw = false
@@ -76,7 +79,9 @@ struct Create: AsyncParsableCommand {
             req.automationDefaults = !noAutomationDefaults
             req.network = network
             req.shares = try share.map(Self.parseShare)
-            req.audio = !noAudio
+            req.audio = noAudio ? false : nil
+            req.profile = profile
+            req.warmSnapshot = !noWarmSnapshot
             req.keepIPSW = keepIpsw
             req.dryRun = dryRun
             for o in override { try req.overrides.enable(o) }

@@ -24,6 +24,7 @@ extension VMHost {
         static let keyGap: Duration = .milliseconds(20)
         static let afterAction: Duration = .milliseconds(350) // before a screenshotAfter
         static let firstFrame: Duration = .seconds(15)
+        static let captureIdle: Duration = .seconds(15)       // headlessFrames auto: release frames after this
     }
 
     // MARK: routing
@@ -67,6 +68,34 @@ extension VMHost {
         captureWindow = w
     }
 
+    /// Takes the invisible capture view down again, so a headless VM nobody is looking at stops delivering
+    /// frames to this process (PLAN.md §12b R4, `performance.headlessFrames: auto`).
+    func stopCapture() {
+        guard let w = captureWindow else { return }
+        w.orderOut(nil)
+        captureView?.virtualMachine = nil
+        w.contentView = nil
+        captureView = nil
+        captureWindow = nil
+    }
+
+    /// Called on every frame request: keeps the capture view up while a screen API client is active and
+    /// schedules its release once requests stop (auto mode only).
+    func noteScreenUse() {
+        lastScreenUse = ContinuousClock.now
+        guard cfg.performance.headlessFrames == .auto, captureReleaseTask == nil else { return }
+        captureReleaseTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                if ContinuousClock.now - self.lastScreenUse >= Timing.captureIdle {
+                    self.stopCapture()
+                    self.captureReleaseTask = nil
+                    return
+                }
+            }
+        }
+    }
+
     private func framebufferLayer(_ view: NSView) -> CALayer? {
         if String(describing: Swift.type(of: view)) == "_VZFramebufferView" { return view.layer }
         for s in view.subviews { if let l = framebufferLayer(s) { return l } }
@@ -91,7 +120,8 @@ extension VMHost {
                             hint: "start the VM from Terminal on the Mac itself (not over SSH)")
         }
         guard state == "running" || state == "paused" else { throw VMacError(.wrongState, "\(cfg.name) is \(state)") }
-        if captureView == nil { startCapture() }
+        noteScreenUse()
+        if captureView == nil && window?.isVisible != true { startCapture() }   // a visible window has the frames already
         let deadline = ContinuousClock.now + Timing.firstFrame
         while true {
             if let s = latestSurface(), let img = SurfaceImage.cgImage(from: s) {

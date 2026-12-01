@@ -29,6 +29,8 @@ final class VMHost: NSObject, NSWindowDelegate {
     // Screen and input API (VMHostScreen.swift)
     var captureView: VZVirtualMachineView?
     var captureWindow: NSWindow?
+    var lastScreenUse = ContinuousClock.now
+    var captureReleaseTask: Task<Void, Never>?
     var shotScale: Double?            // scale of the last screenshot handed out ("shot" space)
     var frameCounter = 0
     var pointerNorm = CGPoint(x: 0.5, y: 0.5)
@@ -107,22 +109,27 @@ final class VMHost: NSObject, NSWindowDelegate {
         Task { @MainActor in await guardLoop() }
 
         if initialMode != .headless { showWindow(fullscreen: initialMode == .fullscreen) }
-        if hasGUI && cfg.graphics == .metal { startCapture() }
+        // headlessFrames auto: the capture view starts on the first screen request (and stops when they do).
+        if hasGUI && cfg.graphics == .metal && cfg.performance.headlessFrames == .always { startCapture() }
     }
 
     /// Resumes a suspended VM if a saved state exists; otherwise boots normally.
     func bootOrRestore() async throws {
-        let fm = FileManager.default
-        if fm.fileExists(atPath: bundle.stateURL.path), !recovery {
+        if bundle.hasSavedState, !recovery {
             do {
                 try await runner.restoreState(from: bundle.stateURL)
                 restoredFromSuspend = true
-                try? fm.removeItem(at: bundle.stateURL)
+                bundle.discardState()
                 return
             } catch {
+                // While the Mac is locked the restore fails although the file is fine: keep it for later.
+                if HostSession.isScreenLocked {
+                    log("restore failed while the Mac is locked (\(error.localizedDescription)); keeping the saved session")
+                    throw HostSession.lockedResumeError(cfg.name)
+                }
                 // A changed config (CPU, memory, …) or a host update can invalidate the file: cold boot instead.
                 log("warning: \(error.localizedDescription); booting normally (unsaved work in the suspended session is lost)")
-                try? fm.removeItem(at: bundle.stateURL)
+                bundle.discardState()
                 runner = VMRunner(bundle: bundle, configuration: try MachineBuilder.build(bundle, config: cfg, drives: DriveScanner.scan()))
             }
         }
@@ -186,14 +193,28 @@ final class VMHost: NSObject, NSWindowDelegate {
         stopping = true
         setState("suspending")
         log("suspending \(cfg.name)…")
-        do { try await runner.saveState(to: bundle.stateURL) } catch {
+        let target: URL
+        do {
+            target = try StatePlacement.choose(bundle, cfg: cfg, drives: DriveScanner.scan(bench: StoragePool.load().bench))
+        } catch {
+            stopping = false
+            setState("running")
+            throw error
+        }
+        bundle.discardState()
+        do {
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try await runner.saveState(to: target)
+            if target != bundle.defaultStateURL { try target.path.write(to: bundle.stateLocationURL, atomically: true, encoding: .utf8) }
+        } catch {
+            bundle.discardState()
             stopping = false
             if runner.vm.state == .paused { try? await runner.resume() }
             setState("running")
             throw error
         }
         setState("suspended")
-        log("suspended to \(bundle.stateURL.lastPathComponent)")
+        log("suspended to \(Paths.tildify(target.path))")
         await runner.forceStop() // state is saved; the stop watcher exits the process
     }
 
@@ -565,6 +586,13 @@ final class VMHost: NSObject, NSWindowDelegate {
 
     /// The close button stops the VM, as before; ⌘W ("Close Window, Keep Running") hides it instead.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Closing the window stops the VM the way `vmac stop` would (suspend for stopAction: suspend).
+        if cfg.performance.stopAction == .suspend {
+            Task {
+                do { try await suspend() } catch { log("suspend failed (\(error.localizedDescription)); shutting down"); await gracefulStop() }
+            }
+            return false
+        }
         Task { await gracefulStop() }
         return false
     }

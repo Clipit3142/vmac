@@ -68,23 +68,46 @@ struct ConfigCmd: ParsableCommand {
                 let b = try globals.bundle()
                 var cfg = try b.loadConfig()
                 for o in override { try cfg.overrides.enable(o) }
-                var obj = try ConfigEditor.object(cfg)
+                // A profile is applied first, so other pairs in the same command can adjust it.
+                var profile: PerfProfile?
+                var rest: [(String, String)] = []
                 for p in pairs {
                     guard let eq = p.firstIndex(of: "=") else { throw VMacError(.usage, "expected key=value, got '\(p)'") }
                     let key = String(p[..<eq]), value = String(p[p.index(after: eq)...])
-                    try ConfigEditor.guardEditable(key)
-                    try ConfigEditor.set(&obj, path: key, raw: value)
+                    if key == "performance.profile" || key == "profile" {
+                        guard let pr = PerfProfile(rawValue: value), pr != .custom else {
+                            throw VMacError(.usage, "unknown profile '\(value)'", hint: "agent, balanced or desktop")
+                        }
+                        profile = pr
+                    } else {
+                        try ConfigEditor.guardEditable(key)
+                        rest.append((key, value))
+                    }
                 }
+                var changes: [String] = []
+                if let pr = profile { changes = cfg.apply(profile: pr) }
+                var obj = try ConfigEditor.object(cfg)
+                for (key, value) in rest { try ConfigEditor.set(&obj, path: key, raw: value) }
                 var new: VMConfig
                 do { new = try JSONDecoder().decode(VMConfig.self, from: JSONSerialization.data(withJSONObject: obj)) } catch {
                     throw VMacError(.usage, "invalid value: \(error)")
                 }
+                if !rest.isEmpty { new.relabelProfile() }
                 let caps = Caps(memoryInUse: b.runningPID == nil ? RunningVMs.memoryInUse() : RunningVMs.memoryInUse() - cfg.memory)
                 let check = caps.check(cpu: new.cpu, memory: new.memory, display: new.display, overrides: new.overrides)
                 if let e = check.errors.first { throw e.asError }
                 check.warnings.forEach { Output.err("warning: \($0)") }
                 new.uuid = cfg.uuid
                 try new.save(to: b.root)
+                if let pr = profile {
+                    print("profile \(pr.rawValue): \(pr.summary)")
+                    changes.forEach { print("  \($0)") }
+                } else if new.performance.profile != cfg.performance.profile {
+                    print("profile is now \(new.performance.profile.rawValue)")
+                }
+                if b.hasSavedState && b.runningPID == nil {
+                    Output.err("note: \(cfg.name) is suspended; if this changes its hardware (cpu, memory, display, audio, disks, shares), the saved session can't be resumed and the next start boots fresh")
+                }
                 print(b.runningPID != nil ? "saved; applies on next start" : "saved")
             }
         }

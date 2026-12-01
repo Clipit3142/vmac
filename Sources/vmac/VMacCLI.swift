@@ -15,7 +15,7 @@ struct VMacCLI: AsyncParsableCommand {
         subcommands: [
             Create.self, Start.self, Stop.self, Restart.self, Pause.self, Resume.self, Suspend.self,
             View.self, Hide.self, InputModeCmd.self, Status.self, List.self, Info.self, Logs.self, Delete.self,
-            ScreenCmd.self, InputCmd.self, Exec.self, SSH.self, Cp.self, ClipboardCmd.self, MCPCmd.self, LLMCmd.self,
+            PerfCmd.self, DiskCmd.self, ScreenCmd.self, InputCmd.self, Exec.self, SSH.self, Cp.self, ClipboardCmd.self, MCPCmd.self, LLMCmd.self,
             ConfigCmd.self, StorageCmd.self, SnapshotCmd.self, Reset.self, IPSWCmd.self, Doctor.self,
         ]
     )
@@ -78,3 +78,5 @@ extension Resolution: ExpressibleByArgument {
 extension NetworkMode: ExpressibleByArgument {}
 extension WindowMode: ExpressibleByArgument {}
 extension InputMode: ExpressibleByArgument {}
+extension PerfProfile: ExpressibleByArgument {}
+extension StopAction: ExpressibleByArgument {}

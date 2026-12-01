@@ -373,3 +373,4 @@ public struct OKReply: Codable, Sendable {
     public var message: String?
     public init(state: String, message: String? = nil) { self.state = state; self.message = message }
 }
+
