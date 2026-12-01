@@ -82,11 +82,11 @@ import Testing
         var new = old
         new.uuid = UUID()
         new.audio.output = false
-        try ConfigRules.save(new, old: old, bundle: VMBundle(root: dir))
+        try ConfigRules.save(new, old: old, bundle: VMBundle(root: dir), caps: Self.caps)
         let back = try VMConfig.load(from: dir)
         #expect(back.uuid == old.uuid && !back.audio.output)
         new.cpu = 1
-        #expect(throws: VMacError.self) { try ConfigRules.save(new, old: old, bundle: VMBundle(root: dir)) }
+        #expect(throws: VMacError.self) { try ConfigRules.save(new, old: old, bundle: VMBundle(root: dir), caps: Self.caps) }
     }
 }
 

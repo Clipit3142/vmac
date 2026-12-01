@@ -362,7 +362,7 @@ public enum Placer {
         remaining[d.volumeUUID] = free - size
     }
 
-    static func spaceHint(_ drives: [Drive]) -> String {
+    public static func spaceHint(_ drives: [Drive]) -> String {
         let s = drives.map { "\($0.name): \($0.usable) usable" }.joined(separator: ", ")
         return "\(s.isEmpty ? "no drives selected" : s); free space or connect a drive and run `vmac storage add`"
     }

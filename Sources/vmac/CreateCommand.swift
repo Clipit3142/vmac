@@ -21,7 +21,7 @@ struct Create: AsyncParsableCommand {
 
     @Option(help: "CPU cores (capped; default: half the host, at least 2).") var cpu: Int?
     @Option(help: "Memory, e.g. 4G (capped at host RAM − 2G).") var memory: ByteSize?
-    @Option(help: "Total disk size, e.g. 64G. Overflow beyond the fastest drive becomes data volumes.") var disk: ByteSize = .gib(64)
+    @Option(help: "Total disk size, e.g. 64G (default). Overflow beyond the fastest drive becomes data volumes.") var disk: ByteSize?
     @Option(name: .customLong("data"), help: "Extra data disk SIZE[@DRIVE], repeatable.") var dataDisks: [String] = []
     @Option(help: "Restrict to these drives (names or UUIDs, comma-separated).") var drives: String?
     @Option(help: "Display WIDTHxHEIGHT[@PPI] or 'native'.") var display: Resolution?
@@ -40,27 +40,40 @@ struct Create: AsyncParsableCommand {
     @Option(help: "light or dark.") var appearance: String?
     @Flag(help: "Skip automation-friendly guest defaults (autocorrect off, no sleep, …).") var noAutomationDefaults = false
 
-    @Option(help: "nat or none.") var network: NetworkMode = .nat
+    @Option(help: "nat (default) or none.") var network: NetworkMode?
     @Option(help: "Share a host folder: PATH[:rw] (read-only unless :rw), repeatable.") var share: [String] = []
     @Flag(help: "No audio device.") var noAudio = false
-    @Option(help: "Performance profile: agent, balanced (default) or desktop (see `vmac perf profiles`).") var profile: PerfProfile = .balanced
+    @Option(help: "Performance profile: agent, balanced (default) or desktop (see `vmac perf profiles`).") var profile: PerfProfile?
     @Flag(help: "Skip the warm-up boot before the clean snapshot (saves 5–15 min; every reset then replays first-boot jobs).") var noWarmSnapshot = false
 
     @Option(help: "Lift a soft cap: cpu, memory, disk, display, non-apfs-disks. Repeatable.") var override: [String] = []
     @Flag(help: "Keep the installer after creating (faster next create).") var keepIpsw = false
     @Flag(help: "Show what would be created without creating anything.") var dryRun = false
+    @Option(help: "Copy an existing VM instead of installing: NAME or NAME:SNAPSHOT (like `vmac clone`, plus the hardware, display, profile, network, share and region options).") var from: String?
 
     @OptionGroup var globals: Globals
 
     @MainActor
     func run() async throws {
         try await handle(json: globals.json) {
+            if let f = from {
+                let t0 = Date()
+                let b = try CreateFrom.run(self, from: f)
+                guard !dryRun else { return }
+                if globals.json { Output.json(["path": b.root.path, "name": name]); return }
+                print("""
+                created \(name) from \(f) in \(Int(Date().timeIntervalSince(t0).rounded())) s: \(b.root.path)
+                  same account and password as the source; host name and region apply at its first start
+                  start it:  vmac start --vm \(b.root.path)
+                """)
+                return
+            }
             let parent = URL(fileURLWithPath: Paths.expandTilde(`in` ?? FileManager.default.currentDirectoryPath))
             var req = Creator.Request(name: name, parent: parent)
             req.ipsw = macos
             req.cpu = cpu
             req.memory = memory
-            req.disk = disk
+            req.disk = disk ?? .gib(64)
             req.data = try dataDisks.map(Self.parseData)
             req.drives = drives?.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
             req.display = display
@@ -77,10 +90,10 @@ struct Create: AsyncParsableCommand {
             req.region = region
             req.appearance = appearance
             req.automationDefaults = !noAutomationDefaults
-            req.network = network
+            req.network = network ?? .nat
             req.shares = try share.map(Self.parseShare)
             req.audio = noAudio ? false : nil
-            req.profile = profile
+            req.profile = profile ?? .balanced
             req.warmSnapshot = !noWarmSnapshot
             req.keepIPSW = keepIpsw
             req.dryRun = dryRun

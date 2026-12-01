@@ -46,6 +46,37 @@ vmac config apply                   # re-apply region and guest defaults to the 
 vmac delete                         # remove disks, snapshots, password
 ```
 
+### Disks, clones and shared folders
+
+```bash
+vmac clone dev bot                  # a new VM in seconds: APFS clones of dev's disks (dev must be off)
+vmac clone dev bot --snapshot clean # from a snapshot: works while dev runs or is suspended
+vmac create big --from dev:clean --cpu 6 --disk 120G   # a clone with create options on top
+vmac disk add 100G                  # data disk: the guest formats it at its next start, as ~/Storage
+vmac disk grow boot 96G             # or +32G; the guest grows its volume at the next start
+vmac disk remove data-1             # deletes the image and its snapshots
+vmac share add ~/src --rw           # the guest sees /Volumes/My Shared Files/src (read-only without --rw)
+vmac share list / vmac share remove src
+vmac start --without-data           # boot with only the boot disk (a data disk's drive is unplugged)
+```
+
+- **Clones** get their own machine ID, MAC address, API token and host name (applied at the first start),
+  keep the source's account and password, and get a `clean` snapshot of their own. Disks on the same drive
+  share space with the source until either VM writes; `--drive` copies them to another drive instead.
+- **Disk changes** need the VM off (not suspended: a saved session expects the same disks). Work the guest
+  has to do afterwards (format, grow, rename) runs over SSH at the next start, or right away with `vmac
+  config apply` on a running VM; `vmac disk list` shows what's pending.
+- **Growing the boot disk**: macOS keeps its recovery partition at the end of the disk, so vmac moves it
+  to the new end first (bytes, type and name intact), rewrites both partition tables, and verifies the
+  result. A copy-on-write backup of the image is kept until it's done and put back if anything fails, even
+  after a crash. Disks can't shrink. Snapshots keep the old size: restoring one shrinks the disk back.
+- **Data disks and snapshots**: the guest encrypts data volumes with a key tied to the system that
+  formatted them. Restoring a snapshot taken before a data disk was added leaves a system that can't unlock
+  it, so `snapshot restore` and `reset` empty such disks and the guest formats them again (the confirmation
+  says so). Cloning a snapshot leaves such disks out.
+- **Shared folders** change on a running VM at once if it started with at least one; otherwise at its next
+  start. They're opt-in and read-only unless you add `--rw`.
+
 ### Settings window
 
 `vmac ui` opens a native window (it detaches, so the terminal returns; running it again brings the window
@@ -60,6 +91,9 @@ Region, Guest, Performance and Advanced:
   guest" for region and guest settings (Apply to VM runs `vmac config apply`).
 - Start, stop, show window, snapshots, disk moves and the benchmark run the same `vmac` commands you'd type.
   Their output shows in the bar at the bottom.
+- The Storage tab adds, grows and removes data disks (⋯ next to each disk) and shows guest steps waiting
+  for the next start. Clone (⌘D, or Clone… under Snapshots) copies the VM or one of its snapshots. Saving
+  a change to shared folders applies it to a running VM when possible.
 - New VM (⌘N) walks through name, profile, hardware, region and account. The review step runs `vmac create
   --dry-run` with those choices, so it shows exactly the placement and caps the real run will use. Creation
   then runs in the background (log in `~/.vmac/logs/`) and survives closing the window.
@@ -213,7 +247,9 @@ snapshot), `start` (background or `--foreground`, headless/window/fullscreen, re
 the control socket, StorageGuard, input modes (`input-mode`, `start --view-only`, ⌃⌥⌘I), the agent
 indicator, the screen/input API (`screen`, `input`, `start --wait/--timing`; P5), and the MCP server and
 skill (`mcp`, `llm install|uninstall|prompt`; P6), and performance (`perf`, `perf bench`, profiles,
-stop = suspend, lean guest, warm clean snapshot, `disk list|move`; P7), and the settings window (`ui`; P8).
+stop = suspend, lean guest, warm clean snapshot, `disk list|move`; P7), the settings window (`ui`; P8),
+and disks, clones and shared folders (`disk add|grow|remove`, `clone`, `create --from`, `share`,
+`start --without-data`; P9).
 
-Not yet: guest agent over vsock, keyboard layouts other than U.S., data-disk formatting in the guest, the
-vmac network router. See PLAN.md milestones.
+Not yet: guest agent over vsock, keyboard layouts other than U.S., the vmac network router. See PLAN.md
+milestones.

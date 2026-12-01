@@ -24,6 +24,7 @@ struct LibraryView: View {
             }
         }
         .sheet(isPresented: $library.showNewVM) { NewVMSheet() }
+        .sheet(item: $library.cloning) { CloneSheet(vm: $0) }
         .onAppear { library.startPolling() }
     }
 }

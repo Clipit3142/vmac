@@ -16,6 +16,8 @@ final class VMLibrary {
     var pendingEdits: [String] = []
     var creations: [CreationJob] = []
     var showNewVM = false
+    /// The VM the Clone sheet is open for.
+    var cloning: VMItem?
     var tab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "") ?? .overview {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab") }
     }
@@ -266,8 +268,17 @@ final class VMItem: Identifiable {
             configMTime = Self.mtime(bundle.configURL)
             saved = new; draft = new
             changedOnDisk = false
-            let notes = warnings + ConfigRules.notes(changed: changed, running: isRunning, suspended: state == .suspended)
-            notice = notes.isEmpty ? "Saved." : "Saved. " + notes.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: ". ") + "."
+            var notes = warnings + ConfigRules.notes(changed: changed.filter { !(isRunning && $0.hasPrefix("shares")) }, running: isRunning, suspended: state == .suspended)
+            if isRunning && changed.contains(where: { $0.hasPrefix("shares") }) {
+                // Shared folders can change on the running VM; `vmac share apply` says if it can't.
+                let path = bundle.root.path
+                Task {
+                    let r = await CLI.run(["share", "apply", "--vm", path])
+                    self.notice = (self.notice ?? "Saved.") + (r.ok ? " Shared folders updated in the running VM." : " " + r.message.replacingOccurrences(of: "error: ", with: "").capitalizedFirst + ".")
+                }
+                notes.removeAll { $0.hasPrefix("shares") }
+            }
+            notice = notes.isEmpty ? "Saved." : "Saved. " + notes.map { $0.capitalizedFirst }.joined(separator: ". ") + "."
         } catch {
             notice = (error as? VMacError)?.message ?? error.localizedDescription
         }
@@ -320,6 +331,28 @@ final class VMItem: Identifiable {
     func restoreSnapshot(_ name: String) { run("Restoring \(name)…", ["snapshot", "restore", name, "--yes"], success: "Restored \(name).") { self.revert() } }
     func deleteSnapshot(_ name: String) { run("Deleting snapshot \(name)…", ["snapshot", "delete", name], success: "Deleted \(name).") }
     func moveDisks(to drive: String) { run("Moving disks to \(drive)…", ["disk", "move", drive], success: "Moved to \(drive).") { self.revert() } }
+    func addDisk(size: ByteSize, drive: String?, label: String?) {
+        var args = ["disk", "add", size.description]
+        if let d = drive { args += ["--drive", d] }
+        if let l = label, !l.isEmpty { args += ["--label", l] }
+        run("Adding a \(size) data disk…", args, success: "Data disk added; the guest formats it at the next start.") { self.revert() }
+    }
+    func growDisk(_ name: String, to size: ByteSize) {
+        run("Growing \(name) to \(size)…", ["disk", "grow", name, size.description], success: "\(name) is now \(size); the guest uses the new space after the next start.") { self.revert() }
+    }
+    func removeDisk(_ name: String) { run("Removing \(name)…", ["disk", "remove", name, "--yes"], success: "Removed \(name).") { self.revert() } }
+    var pendingGuestSteps: [String] { GuestTasks.load(bundle).names }
+
+    func clone(name: String, parent: String, snapshot: String?) {
+        var args = ["clone", bundle.root.path, name, "--in", parent]
+        if let s = snapshot { args += ["--snapshot", s] }
+        let path = URL(fileURLWithPath: parent).appendingPathComponent(name).path
+        run("Cloning to \(name)…", args, success: "Cloned to \(name).") { [weak library] in
+            library?.refresh()
+            library?.select(path: path)
+        }
+    }
+
     func bench() { run("Running benchmark (about 4 minutes)…", ["perf", "bench"], success: "Benchmark done.") }
     func discardState() {
         bundle.discardState()
@@ -364,4 +397,9 @@ final class CreationJob: Identifiable {
             failed = !(status & 0x7f == 0 && (status >> 8) & 0xff == 0)
         }
     }
+}
+
+
+extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

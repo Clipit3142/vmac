@@ -13,9 +13,9 @@ struct VMacCLI: AsyncParsableCommand {
         """,
         version: "0.1.0",
         subcommands: [
-            Create.self, UICmd.self, Start.self, Stop.self, Restart.self, Pause.self, Resume.self, Suspend.self,
+            Create.self, Clone.self, UICmd.self, Start.self, Stop.self, Restart.self, Pause.self, Resume.self, Suspend.self,
             ViewCmd.self, Hide.self, InputModeCmd.self, Status.self, ListCmd.self, Info.self, Logs.self, Delete.self,
-            PerfCmd.self, DiskCmd.self, ScreenCmd.self, InputCmd.self, Exec.self, SSH.self, Cp.self, ClipboardCmd.self, MCPCmd.self, LLMCmd.self,
+            PerfCmd.self, DiskCmd.self, ShareCmd.self, ScreenCmd.self, InputCmd.self, Exec.self, SSH.self, Cp.self, ClipboardCmd.self, MCPCmd.self, LLMCmd.self,
             ConfigCmd.self, StorageCmd.self, SnapshotCmd.self, Reset.self, IPSWCmd.self, Doctor.self,
         ]
     )

@@ -284,7 +284,8 @@ public struct Creator {
         if let e = lastError { await runner.forceStop(); throw e }
 
         log("applying region and guest settings…")
-        let r = try ssh.runAsRoot(script: GuestSetupScript.make(cfg), password: creds.password)
+        let script = (cfg.storage.data.isEmpty ? "" : GuestTasks.diskScript(cfg, format: true, grow: false)) + GuestSetupScript.make(cfg)
+        let r = try ssh.runAsRoot(script: script, password: creds.password)
         for line in r.stdout.split(separator: "\n") { log("  \(line)") }
         if r.status != 0 { log("warning: setup script exited \(r.status): \(r.stderr)") }
 

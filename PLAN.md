@@ -9,6 +9,7 @@ takeover, faster `stop` after a drive loss); **P5 done** (screen/input API, OCR,
 R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10. **P6 done** (`vmac mcp`,
 `llm install`, strict scope; findings in §12). **P7 done** (`perf`, profiles, stop = suspend, `disk move`;
 results in §12b). **P8 built** (`vmac ui` settings window; as built in §12a; waiting for hands-on QA).
+**P9 done** (data disks, `disk grow`, `clone`/`create --from`, `share`, `start --without-data`; as built in §4).
 ✅ = verified on this machine.
 
 ---
@@ -214,6 +215,38 @@ sparse files or clones, so they can only hold the **IPSW cache**, never VM disks
   the boot disk.
 - `vmac disk grow <disk> <size>` grows an image and the guest container (APFS resize via agent).
   Shrinking is unsupported.
+
+### As built (P9)
+- **Guest steps** (`.vmac/guest-tasks.json`): format new data disks, grow containers, re-apply setup (host
+  name) after a clone. The host process runs them over SSH (as root, idempotent script) once the guest
+  answers after a cold boot; `vmac config apply` runs them on demand; `disk list` shows what's pending.
+  Snapshots carry the pending steps with them (a fresh clone's `clean` still renames it after a reset).
+  vmac-agent over vsock would replace SSH here later.
+- **Data disks** (`disk add SIZE [--drive] [--label]`, `disk remove`): placed like overflow disks (fastest
+  pooled drive with room, capped at usable space). The guest erases the empty disk of the matching size as
+  APFS with its label and links it as `~/Storage`, `~/Storage 2`, …; links to removed disks are cleaned up.
+  `create --data` disks are formatted during provisioning.
+- **Grow** (`disk grow DISK SIZE|+SIZE`) ✅: a macOS boot disk is [iBoot system container][main container]
+  [RecoveryOS container]. The host moves the recovery container to the new end (4 KiB aligned, copied
+  backwards when ranges overlap, old range hole-punched), rewrites both GPTs and the protective MBR, and
+  reads everything back. A clonefile backup is restored on failure, and at the next build if a grow
+  crashed. Checked on a clone of dev: `diskutil verifyDisk` OK on the host, guest container 62.8 → 80.0 GB
+  with `diskutil apfs resizeContainer disk0s2 0`, and macOS Recovery still boots from the moved container.
+- **Finding: data volumes are tied to the guest system that formatted them.** Internal APFS volumes in an
+  Apple silicon guest are encrypted with keys in that system's keybag; after restoring a snapshot that
+  predates the format, the volume shows "Encrypted: Yes" and won't mount (apfs_vek_get_aks_state fails).
+  So restore/reset empty data disks newer than the snapshot (the confirmation says so) and the guest
+  formats them again; clones of a snapshot leave such disks out. The host can't read data disk images
+  either. (A USB mass-storage device would avoid this, at the cost of speed; not done.)
+- **Clone** (`clone SRC NAME [--snapshot S] [--drive D]`, `create NAME --from SRC[:SNAP]` with hardware,
+  display, profile, network, share and region options and a bigger `--disk`) ✅: clonefile on the same
+  volume (1.7 s for dev), sparse copy otherwise; new machine ID, MAC, VM UUID, API token, host name; same
+  credentials and SSH key; its own `clean` snapshot. A running or suspended source can only be cloned from
+  a snapshot (its live disks are mid-session).
+- **Shares** (`share list|add|remove`, hidden `share apply`) ✅: a running VM that started with at least one
+  share gets changes live (`VZVirtioFileSystemDevice.share`), checked both ways; adding the first or
+  removing the last share of a suspended VM is refused (device set changes, resume would fail).
+- `start --without-data` attaches only the boot disk (refused for a suspended VM with data disks).
 
 ---
 
@@ -636,7 +669,7 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P6 ✅ | MCP, skill, `llm install`, strict scope | Claude Code completes a task in the VM using only the skill (Sonnet, Bash blocked: Calculator 1234×5678 → 7,006,652 in 28 s) |
 | P7 ✅ | Performance (§12b): profiles, stop = suspend, lean guest, `disk move`, balloon, `perf` | every lever measured (§12b P7 results); resume 11–14 s vs 28–56 s cold start; balloon and host caching rejected on measurement |
 | P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` (built; QA pending) |
-| P9 | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | — |
+| P9 ✅ | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | clone boots renamed; boot disk grown 64→80G with recovery intact; data disk formatted, grown, reformatted after restoring an older snapshot; shares change live |
 | P10 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |
 | P11 | Docs, `--json` everywhere, polish | — |
 

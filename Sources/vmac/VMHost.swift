@@ -49,9 +49,15 @@ final class VMHost: NSObject, NSWindowDelegate {
     var restoredFromSuspend = false
     var warnedLow = Set<String>()
 
-    init(bundle: VMBundle, mode: WindowMode, recovery: Bool, hasGUI: Bool, inputMode: InputMode?, screen: String? = nil) throws {
+    /// Started with --without-data: only the boot disk is attached (a data disk's drive is missing).
+    let withoutData: Bool
+
+    init(bundle: VMBundle, mode: WindowMode, recovery: Bool, hasGUI: Bool, inputMode: InputMode?, screen: String? = nil, withoutData: Bool = false) throws {
         self.bundle = bundle
-        self.cfg = try bundle.loadConfig()
+        var c = try bundle.loadConfig()
+        if withoutData { c.storage.data = [] }
+        self.cfg = c
+        self.withoutData = withoutData
         self.inputMode = inputMode ?? cfg.window.inputMode
         self.screenSelector = screen ?? cfg.window.screen
         self.initialMode = mode
@@ -107,6 +113,7 @@ final class VMHost: NSObject, NSWindowDelegate {
             exit(err == nil ? 0 : 1)
         }
         Task { @MainActor in await guardLoop() }
+        Task { @MainActor in await runGuestTasks() }
 
         if initialMode != .headless { showWindow(fullscreen: initialMode == .fullscreen) }
         // headlessFrames auto: the capture view starts on the first screen request (and stops when they do).
@@ -262,6 +269,8 @@ final class VMHost: NSObject, NSWindowDelegate {
             case ("POST", "/v1/window"):
                 let r = try req.json(WindowRequest.self)
                 return try window(r.mode, screen: r.screen)
+            case ("POST", "/v1/shares"):
+                return try setShares(try req.json(SharesRequest.self).shares)
             case ("POST", "/v1/input-mode"):
                 setInputMode(try req.json(InputModeRequest.self).mode)
                 return .json(OKReply(state: state, message: "input: \(inputMode.rawValue)"))
@@ -273,6 +282,42 @@ final class VMHost: NSObject, NSWindowDelegate {
         } catch {
             return .error(VMacError(.virtualization, error.localizedDescription))
         }
+    }
+
+    /// Changes the shared folders of the running VM. Only possible if it started with at least one (the
+    /// shared-folder device can't be added to a running VM).
+    func setShares(_ shares: [ShareSpec]) throws -> HTTPResponse {
+        guard let dev = runner.vm.directorySharingDevices.first as? VZVirtioFileSystemDevice else {
+            throw VMacError(.wrongState, "\(cfg.name) started without shared folders, so they apply at its next start")
+        }
+        dev.share = try MachineBuilder.directoryShare(shares)
+        log("shared folders now: \(shares.isEmpty ? "none" : shares.map(\.name).joined(separator: ", "))")
+        return .json(OKReply(state: state, message: "shared folders updated"))
+    }
+
+    /// Runs pending guest steps (GuestTasks) once the guest answers SSH after a fresh boot.
+    func runGuestTasks() async {
+        let tasks = GuestTasks.load(bundle)
+        guard !tasks.isEmpty, !restoredFromSuspend, !recovery, !withoutData, cfg.network.mode == .nat else { return }
+        log("guest steps pending: \(tasks.names.joined(separator: ", ")); waiting for the guest")
+        let deadline = Date().addingTimeInterval(15 * 60)
+        while Date() < deadline, state == "running" || state == "paused" {
+            if let ssh = guestSSH(), GuestNet.isPortOpen(ssh.host, port: 22), let creds = try? Credentials.load(bundle) {
+                let script = tasks.script(cfg)
+                let r = await Task.detached { try? ssh.runAsRoot(script: script, password: creds.password) }.value
+                guard let r else { try? await Task.sleep(for: .seconds(10)); continue }   // sshd up before accounts: retry
+                for line in r.stdout.split(separator: "\n") where line != "done" { log("  guest: \(line)") }
+                if r.status == 0 {
+                    GuestTasks.clear(bundle)
+                    log("guest steps done")
+                } else {
+                    log("guest steps failed (exit \(r.status)): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)); they run again at the next start, or with `vmac config apply`")
+                }
+                return
+            }
+            try? await Task.sleep(for: .seconds(5))
+        }
+        log("guest steps not run: the guest didn't answer SSH; they run at the next start, or with `vmac config apply`")
     }
 
     func status() -> HostStatus {
@@ -677,6 +722,7 @@ enum HostEntry {
         var recovery = false
         var inputMode: InputMode?
         var screen: String?
+        var withoutData = false
         var i = 0
         while i < args.count {
             switch args[i] {
@@ -693,6 +739,7 @@ enum HostEntry {
                 guard i < args.count else { fail(VMacError(.usage, "--screen needs a value")) }
                 screen = args[i]
             case "--recovery": recovery = true
+            case "--without-data": withoutData = true
             default: path = args[i]
             }
             i += 1
@@ -707,7 +754,7 @@ enum HostEntry {
 
         let host: VMHost
         do { host = try VMHost(bundle: VMBundle(root: URL(fileURLWithPath: path)), mode: mode, recovery: recovery,
-                               hasGUI: hasGUI, inputMode: inputMode, screen: screen) }
+                               hasGUI: hasGUI, inputMode: inputMode, screen: screen, withoutData: withoutData) }
         catch { fail(error) }
 
         if hasGUI {

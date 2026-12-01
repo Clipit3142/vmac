@@ -287,6 +287,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
             item("Shut Down", #selector(vmShutdown(_:))),
             item("Force Stop", #selector(vmForceStop(_:))), sep(),
             item("Apply Region and Guest Settings", #selector(vmApply(_:))),
+            item("Clone…", #selector(vmClone(_:)), "d"),
             item("Reveal in Finder", #selector(vmReveal(_:))),
             item("Refresh", #selector(refresh(_:)), "r", [.command, .option]),
         ])
@@ -311,6 +312,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
     @objc func vmShutdown(_ s: Any?) { vm?.stop(shutdown: true) }
     @objc func vmForceStop(_ s: Any?) { vm?.forceStop() }
     @objc func vmApply(_ s: Any?) { vm?.applyGuestSettings() }
+    @objc func vmClone(_ s: Any?) { if let v = vm { showMain(); library.cloning = v } }
     @objc func vmReveal(_ s: Any?) { vm.map { NSWorkspace.shared.activateFileViewerSelecting([$0.bundle.configURL]) } }
     @objc func refresh(_ s: Any?) { library.refresh() }
     @objc func showMainWindow(_ s: Any?) { showMain() }
@@ -328,6 +330,7 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
         case #selector(vmForceStop(_:)): return v?.isRunning == true
         case #selector(vmApply(_:)): return v?.state == .running && v?.isDirty == false && v?.isBusy == false
         case #selector(vmReveal(_:)): return v != nil
+        case #selector(vmClone(_:)): return v != nil && v?.isBusy == false
         default: return true
         }
     }

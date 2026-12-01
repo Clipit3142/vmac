@@ -118,10 +118,10 @@ public enum ConfigRules {
 
     /// Validates and writes `new`. Returns warnings; throws the first error.
     @discardableResult
-    public static func save(_ new: VMConfig, old: VMConfig, bundle: VMBundle) throws -> [String] {
+    public static func save(_ new: VMConfig, old: VMConfig, bundle: VMBundle, caps given: Caps? = nil) throws -> [String] {
         var new = new
         new.uuid = old.uuid
-        let check = validate(new, against: old, caps: caps(for: bundle, current: old))
+        let check = validate(new, against: old, caps: given ?? caps(for: bundle, current: old))
         if let e = check.errors.first { throw e.asError }
         try new.save(to: bundle.root)
         return check.warnings
@@ -238,6 +238,8 @@ public enum RegionCatalog {
 
     /// Keyboard layout names as macOS lists them ("U.S.", "Italian", …).
     public static let keyboardLayouts: [String] = {
+        TISLock.lock.lock()
+        defer { TISLock.lock.unlock() }
         let filter = [kTISPropertyInputSourceType as String: kTISTypeKeyboardLayout as String] as CFDictionary
         guard let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] else { return ["U.S."] }
         var names = Set<String>()

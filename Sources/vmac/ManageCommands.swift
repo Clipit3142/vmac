@@ -14,14 +14,19 @@ struct ConfigCmd: ParsableCommand {
 
     struct Apply: ParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Re-apply region and guest defaults to a running VM (the same script `create` runs).",
+            abstract: "Re-apply region and guest defaults to a running VM (the same script `create` runs), plus any pending disk steps.",
             discussion: "Use after changing region or guest settings, or to give an older VM newer automation defaults.")
         @OptionGroup var globals: Globals
         func run() throws {
             try runSync(json: globals.json) {
                 let (ssh, creds, cfg) = try guestSSH(globals)
-                let r = try ssh.runAsRoot(script: GuestSetupScript.make(cfg), password: creds.password)
+                // Also any pending guest steps (new data disks, grown disks), so they needn't wait for a restart.
+                let b = try globals.bundle()
+                var tasks = GuestTasks.load(b)
+                tasks.setup = true
+                let r = try ssh.runAsRoot(script: tasks.script(cfg), password: creds.password)
                 guard r.status == 0 else { throw VMacError(.guestUnreachable, "setup script failed: \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))") }
+                GuestTasks.clear(b)
                 let lines = r.stdout.split(separator: "\n").map(String.init)
                 if globals.json {
                     Output.json(["applied": lines.filter { $0.hasPrefix("ok") }.map { String($0.dropFirst(5)) },
@@ -102,7 +107,11 @@ struct ConfigCmd: ParsableCommand {
                 } else if new.performance.profile != cfg.performance.profile {
                     print("profile is now \(new.performance.profile.rawValue)")
                 }
-                let changed = ConfigRules.changedKeys(cfg, new)
+                var changed = ConfigRules.changedKeys(cfg, new)
+                if changed.contains(where: { $0.hasPrefix("shares") }), let live = ShareSync.push(b, new.shares) {
+                    if !live.hasPrefix("note:") { changed.removeAll { $0.hasPrefix("shares") } }
+                    Output.err(live.hasPrefix("note:") ? live : "shared folders: \(live)")
+                }
                 ConfigRules.notes(changed: changed, running: b.runningPID != nil, suspended: b.hasSavedState)
                     .forEach { Output.err("note: \($0)") }
                 print("saved")
@@ -357,11 +366,14 @@ struct SnapshotCmd: ParsableCommand {
             try runSync(json: globals.json) {
                 let b = try globals.bundle()
                 if !yes {
-                    print("Roll back to '\(name)'? Everything changed since then is lost. [y/N] ", terminator: "")
+                    let newer = Snapshots(b).newerDisks(than: name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
+                    let extra = newer.isEmpty ? "" : " \(newer.joined(separator: ", ")) (added after it) will be emptied."
+                    print("Roll back to '\(name)'? Everything changed since then is lost.\(extra) [y/N] ", terminator: "")
                     guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
                 }
-                try Snapshots(b).restore(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
+                let notes = try Snapshots(b).restore(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
                 print("restored '\(name)'")
+                notes.forEach { print("note: \($0)") }
             }
         }
     }
@@ -388,11 +400,14 @@ struct Reset: ParsableCommand {
             let b = try globals.bundle()
             let c = try b.loadConfig()
             if !yes {
-                print("Reset \(c.name) to its clean state? Everything inside the VM is lost. [y/N] ", terminator: "")
+                let newer = Snapshots(b).newerDisks(than: "clean", cfg: c, drives: DriveScanner.scan())
+                let extra = newer.isEmpty ? "" : " \(newer.joined(separator: ", ")) (added later) will be emptied."
+                print("Reset \(c.name) to its clean state? Everything inside the VM is lost.\(extra) [y/N] ", terminator: "")
                 guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
             }
-            try Snapshots(b).restore("clean", cfg: c, drives: DriveScanner.scan())
+            let notes = try Snapshots(b).restore("clean", cfg: c, drives: DriveScanner.scan())
             print("\(c.name) reset to clean")
+            notes.forEach { print("note: \($0)") }
         }
     }
 }

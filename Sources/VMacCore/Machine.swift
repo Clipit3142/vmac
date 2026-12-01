@@ -68,6 +68,7 @@ public enum MachineBuilder {
         var disks: [VZStorageDeviceConfiguration] = []
         for spec in [cfg.storage.boot] + cfg.storage.data {
             let url = try bundle.resolve(spec, drives: drives)
+            try DiskGrow.recoverIfInterrupted(url)   // a `vmac disk grow` that crashed halfway: put the original back
             guard FileManager.default.fileExists(atPath: url.path) else {
                 throw VMacError(.storage, "disk image missing: \(url.path)")
             }
@@ -130,17 +131,8 @@ public enum MachineBuilder {
 
         // Shared folders: opt-in, auto-mounted at /Volumes/My Shared Files in the guest.
         if !cfg.shares.isEmpty {
-            var dirs: [String: VZSharedDirectory] = [:]
-            for s in cfg.shares {
-                let url = URL(fileURLWithPath: Paths.expandTilde(s.host))
-                var isDir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
-                    throw VMacError(.usage, "shared folder doesn't exist: \(url.path)")
-                }
-                dirs[s.name] = VZSharedDirectory(url: url, readOnly: s.readOnly)
-            }
             let fs = VZVirtioFileSystemDeviceConfiguration(tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag)
-            fs.share = VZMultipleDirectoryShare(directories: dirs)
+            fs.share = try directoryShare(cfg.shares)
             c.directorySharingDevices = [fs]
         }
 
@@ -152,6 +144,21 @@ public enum MachineBuilder {
             throw VMacError(.virtualization, "invalid VM configuration: \(error.localizedDescription)")
         }
         return c
+    }
+
+    /// The shared folders as one share (the guest sees each as a folder under /Volumes/My Shared Files).
+    /// Also used to change them on a running VM.
+    public static func directoryShare(_ shares: [ShareSpec]) throws -> VZMultipleDirectoryShare {
+        var dirs: [String: VZSharedDirectory] = [:]
+        for s in shares {
+            let url = URL(fileURLWithPath: Paths.expandTilde(s.host))
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+                throw VMacError(.usage, "shared folder doesn't exist: \(url.path)")
+            }
+            dirs[s.name] = VZSharedDirectory(url: url, readOnly: s.readOnly)
+        }
+        return VZMultipleDirectoryShare(directories: dirs)
     }
 
     /// A random locally administered unicast MAC (VZ's own generator does this too).

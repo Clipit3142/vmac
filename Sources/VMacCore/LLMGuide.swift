@@ -33,6 +33,8 @@ public enum LLMGuide {
       folder contents (`vmac.json`, `.vmac/`, disk images) by hand — use the tools.
     - Ask before anything that leaves the VM: sending email or messages, signing in to the user's real
       accounts, purchases, posting online.
+    - Don't share host folders with the VM (`vmac share add`), or add, grow or clone disks, unless the user
+      asks: a shared folder gives the VM access to the user's files.
     - If a tool says the user locked agents out ("input mode: user"), stop driving and tell the user.
       Screenshots still work.
     - An orange border in the VM window tells the user an agent is typing. They may be watching.

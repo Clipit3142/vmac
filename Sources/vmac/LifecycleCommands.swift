@@ -19,6 +19,7 @@ struct Start: AsyncParsableCommand {
     @Option(name: .long, help: "Return only once the guest is ready: running, ssh or desktop.") var wait: String?
     @Flag(name: .long, help: "Wait for the desktop and print how long each start-up phase took.") var timing = false
     @Flag(name: .long, help: "Throw away a suspended session and boot fresh.") var discardState = false
+    @Flag(name: .long, help: "Attach only the boot disk (e.g. when a data disk's drive isn't connected).") var withoutData = false
     @OptionGroup var globals: Globals
 
     @MainActor
@@ -35,13 +36,17 @@ struct Start: AsyncParsableCommand {
             let mode: WindowMode = fullscreen ? .fullscreen : window ? .window : headless ? .headless : cfg.window.default
             if let pid = bundle.runningPID { throw VMacError(.wrongState, "\(cfg.name) is already running (pid \(pid))", hint: mode == .headless ? nil : "show it with `vmac view`") }
             if discardState { bundle.discardState() }
+            if withoutData && bundle.hasSavedState && !cfg.storage.data.isEmpty {
+                throw VMacError(.wrongState, "\(cfg.name) is suspended with its data disks attached, so it can't resume without them",
+                                hint: "connect the drive, or add --discard-state to boot fresh (unsaved work in the session is lost)")
+            }
             if foreground {
                 // Become the host process in place: same terminal, Ctrl-C stops the VM.
-                try HostLauncher.execInPlace(bundle: bundle, mode: mode, recovery: recovery, inputMode: viewOnly ? .api : inputMode, screen: screen)
+                try HostLauncher.execInPlace(bundle: bundle, mode: mode, recovery: recovery, inputMode: viewOnly ? .api : inputMode, screen: screen, withoutData: withoutData)
             }
             if let sc = screen { _ = try HostScreens.resolve(sc) }   // a typo errors now, not in the host log
             try await HostLauncher.launch(bundle: bundle, name: cfg.name, mode: mode, recovery: recovery,
-                                         inputMode: viewOnly ? .api : inputMode, screen: screen, json: globals.json)
+                                         inputMode: viewOnly ? .api : inputMode, screen: screen, withoutData: withoutData, json: globals.json)
             guard let until else { return }
             let resumed = (try? ControlClient(bundle: bundle).get("/v1/status").check().decode(HostStatus.self))?.restoredFromSuspend ?? false
             let phases = try await StartupTimer.wait(bundle: bundle, cfg: cfg, since: t0, until: until)
@@ -82,18 +87,23 @@ struct Restart: AsyncParsableCommand {
 enum HostLauncher {
     /// Spawns a detached host process and waits until it reports running (or fails).
     @MainActor
-    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil, json: Bool, quiet: Bool = false) async throws {
+    static func launch(bundle: VMBundle, name: String, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil,
+                       withoutData: Bool = false, json: Bool, quiet: Bool = false) async throws {
         // Fail fast with a clear message for the common cases instead of launching a doomed host.
         let cfg = try bundle.loadConfig()
         let drives = DriveScanner.scan()
-        for disk in [cfg.storage.boot] + cfg.storage.data { _ = try bundle.resolve(disk, drives: drives) }
+        for (i, disk) in ([cfg.storage.boot] + (withoutData ? [] : cfg.storage.data)).enumerated() {
+            do { _ = try bundle.resolve(disk, drives: drives) } catch let e as VMacError where i > 0 {
+                throw VMacError(e.kind, e.message, hint: "connect it, or start with only the boot disk: vmac start --without-data")
+            }
+        }
 
         let resuming = bundle.hasSavedState && !recovery
         if resuming && HostSession.isScreenLocked { throw HostSession.lockedResumeError(name) }
         let state = bundle.dotDir.appendingPathComponent("host.state")
         try? FileManager.default.removeItem(at: state)
         let logStart = (try? FileManager.default.attributesOfItem(atPath: bundle.hostLogURL.path)[.size] as? UInt64) ?? 0
-        let pid = try spawn(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen)
+        let pid = try spawn(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen, withoutData: withoutData)
         if resuming && !json && !quiet { Output.err("resuming suspended session…") }
 
         let deadline = Date().addingTimeInterval(120)
@@ -128,8 +138,8 @@ enum HostLauncher {
     }
 
     /// Re-executes this binary as a detached `vmac __host` process (own session, logs to host.log).
-    static func spawn(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil) throws -> pid_t {
-        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen)
+    static func spawn(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil, withoutData: Bool = false) throws -> pid_t {
+        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen, withoutData: withoutData)
         try FileManager.default.createDirectory(at: bundle.dotDir, withIntermediateDirectories: true)
         let log = bundle.hostLogURL.path
         var fa: posix_spawn_file_actions_t?
@@ -153,14 +163,14 @@ enum HostLauncher {
     }
 
     /// Replaces this process with `vmac __host …` (used by --foreground).
-    static func execInPlace(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil) throws -> Never {
-        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen)
+    static func execInPlace(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode? = nil, screen: String? = nil, withoutData: Bool = false) throws -> Never {
+        let args = try hostArgs(bundle: bundle, mode: mode, recovery: recovery, inputMode: inputMode, screen: screen, withoutData: withoutData)
         let cargs = args.map { strdup($0) } + [nil]
         execv(args[0], cargs)
         throw VMacError(.io, "couldn't start host process: \(String(cString: strerror(errno)))")
     }
 
-    static func hostArgs(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode?, screen: String? = nil) throws -> [String] {
+    static func hostArgs(bundle: VMBundle, mode: WindowMode, recovery: Bool, inputMode: InputMode?, screen: String? = nil, withoutData: Bool = false) throws -> [String] {
         // Resolve symlinks (e.g. dist -> ~/Library/Caches/…) so the host runs from the real bundle path.
         guard let raw = Bundle.main.executablePath else { throw VMacError(.io, "can't locate the vmac executable") }
         let exe = URL(fileURLWithPath: raw).resolvingSymlinksInPath().path
@@ -168,6 +178,7 @@ enum HostLauncher {
         if recovery { args.append("--recovery") }
         if let m = inputMode { args += ["--input-mode", m.rawValue] }
         if let sc = screen { args += ["--screen", sc] }
+        if withoutData { args.append("--without-data") }
         return args
     }
 }

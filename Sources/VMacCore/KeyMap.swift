@@ -160,6 +160,8 @@ public struct KeyLayout: Sendable {
     }
 
     static func fromHost(_ name: String) -> KeyLayout? {
+        TISLock.lock.lock()
+        defer { TISLock.lock.unlock() }
         let filter = [kTISPropertyInputSourceType as String: kTISTypeKeyboardLayout as String] as CFDictionary
         guard let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] else { return nil }
         func prop(_ s: TISInputSource, _ key: CFString) -> AnyObject? {
@@ -217,4 +219,11 @@ public struct KeyLayout: Sendable {
 public enum TypeStep: Equatable, Sendable {
     case stroke(KeyStroke)
     case paste(String)
+}
+
+
+/// macOS aborts the process if the Text Input Sources API is called from two threads at once (a command-line
+/// tool or a host process has no single UI thread to keep it on), so every TIS call in vmac holds this lock.
+enum TISLock {
+    static let lock = NSLock()
 }

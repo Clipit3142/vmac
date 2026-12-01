@@ -224,14 +224,29 @@ struct StorageTab: View {
     @State private var confirmDelete: String?
     @State private var confirmMove: String?
     @State private var confirmDiscard = false
+    @State private var addingDisk = false
+    @State private var growing: GrowTarget?
+    @State private var confirmRemoveDisk: String?
+
+    struct GrowTarget: Identifiable { var id: String { name }; let name: String; let disk: DiskSpec; let drive: Drive? }
 
     var body: some View {
         Form {
             Section("Disks") {
+                let labels = vm.saved.storage.guestLabels
                 ForEach(Array(([vm.saved.storage.boot] + vm.saved.storage.data).enumerated()), id: \.offset) { i, d in
-                    DiskRow(role: i == 0 ? "Boot disk" : (d.label ?? "Data disk \(i)"), disk: d, vm: vm, drives: library.drives)
+                    let name = i == 0 ? "boot" : "data-\(i)"
+                    DiskRow(role: i == 0 ? "Boot disk" : labels[i - 1], detail: i == 0 ? nil : "data-\(i) · ~/Storage\(i == 1 ? "" : " \(i)")",
+                            disk: d, vm: vm, drives: library.drives,
+                            onGrow: { drive in growing = GrowTarget(name: name, disk: d, drive: drive) },
+                            onRemove: i == 0 ? nil : { confirmRemoveDisk = name })
+                }
+                if !vm.pendingGuestSteps.isEmpty {
+                    Label("At its next start the guest will \(vm.pendingGuestSteps.joined(separator: ", ")).", systemImage: "clock.arrow.circlepath")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
+                    Button("Add Data Disk…") { addingDisk = true }.disabled(!vm.canEditDisks)
                     Menu("Move Disks To…") {
                         ForEach(moveTargets, id: \.volumeUUID) { d in
                             Button("\(d.name) — \(d.kindLabel), \(d.usable.description) usable") { confirmMove = d.name }
@@ -240,7 +255,7 @@ struct StorageTab: View {
                     .fixedSize()
                     .disabled(!vm.canEditDisks || moveTargets.isEmpty)
                     Spacer()
-                    if !vm.canEditDisks { Text("Stop the VM to move its disks").font(.caption).foregroundStyle(.secondary) }
+                    if !vm.canEditDisks { Text(vm.state == .suspended ? "Shut the VM down to change its disks" : "Stop the VM to change its disks").font(.caption).foregroundStyle(.secondary) }
                 }
                 Picker(selection: $vm.draft.storage.sync) {
                     Text("Full (safest)").tag(DiskSyncMode.full)
@@ -270,6 +285,7 @@ struct StorageTab: View {
                     TextField("Snapshot name", text: $newSnapshot, prompt: Text("new snapshot name")).labelsHidden().frame(maxWidth: 220)
                     Button("Take Snapshot") { vm.takeSnapshot(newSnapshot); newSnapshot = "" }
                         .disabled(!vm.canEditDisks || newSnapshot.isEmpty || vm.snapshots.contains(newSnapshot))
+                    Button("Clone…") { library.cloning = vm }.disabled(vm.isBusy)
                     Spacer()
                     if !vm.canEditDisks { Text("Snapshots need the VM stopped").font(.caption).foregroundStyle(.secondary) }
                 }
@@ -294,7 +310,15 @@ struct StorageTab: View {
         .formStyle(.grouped)
         .confirmationDialog("Restore snapshot \(confirmRestore ?? "")?", isPresented: Binding(get: { confirmRestore != nil }, set: { if !$0 { confirmRestore = nil } })) {
             Button("Restore", role: .destructive) { if let s = confirmRestore { vm.restoreSnapshot(s) } }
-        } message: { Text("The VM's disks go back to that snapshot. Everything since is lost.") }
+        } message: {
+            let newer = confirmRestore.map { Snapshots(vm.bundle).newerDisks(than: $0, cfg: vm.saved, drives: library.drives) } ?? []
+            Text("The VM's disks go back to that snapshot. Everything since is lost." + (newer.isEmpty ? "" : " \(newer.joined(separator: ", ")) (added after it) will be emptied: the restored system can't unlock disks it never formatted."))
+        }
+        .sheet(isPresented: $addingDisk) { AddDiskSheet(vm: vm, drives: library.drives) }
+        .sheet(item: $growing) { GrowDiskSheet(vm: vm, name: $0.name, disk: $0.disk, drive: $0.drive) }
+        .confirmationDialog("Remove \(confirmRemoveDisk ?? "")?", isPresented: Binding(get: { confirmRemoveDisk != nil }, set: { if !$0 { confirmRemoveDisk = nil } })) {
+            Button("Remove and Delete", role: .destructive) { if let d = confirmRemoveDisk { vm.removeDisk(d) } }
+        } message: { Text("The disk image and its snapshots are deleted. Everything on it is lost.") }
         .confirmationDialog("Delete snapshot \(confirmDelete ?? "")?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete", role: .destructive) { if let s = confirmDelete { vm.deleteSnapshot(s) } }
         } message: { Text(confirmDelete == "clean" ? "Without 'clean', `vmac reset` has nothing to go back to." : "This can't be undone.") }
@@ -314,9 +338,12 @@ struct StorageTab: View {
 
 struct DiskRow: View {
     let role: String
+    var detail: String?
     let disk: DiskSpec
     let vm: VMItem
     let drives: [Drive]
+    var onGrow: ((Drive?) -> Void)?
+    var onRemove: (() -> Void)?
 
     var body: some View {
         let url = try? vm.bundle.resolve(disk, drives: drives)
@@ -333,7 +360,19 @@ struct DiskRow: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "internaldrive")
-                Text(role)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(role)
+                    if let d = detail { Text(d).font(.caption).foregroundStyle(.secondary) }
+                }
+                if onGrow != nil || onRemove != nil {
+                    Menu {
+                        if let g = onGrow { Button("Grow…") { g(drive) } }
+                        if let r = onRemove { Button("Remove…", role: .destructive) { r() } }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .disabled(!vm.canEditDisks || url == nil)
+                    .help(vm.canEditDisks ? "Grow or remove this disk" : "Stop the VM to change its disks")
+                }
             }
         }
     }

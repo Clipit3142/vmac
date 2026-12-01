@@ -367,6 +367,12 @@ public struct InputModeRequest: Codable, Sendable {
     public init(mode: InputMode) { self.mode = mode }
 }
 
+/// The full list of shared folders a running VM should have (`vmac share add/remove` while it runs).
+public struct SharesRequest: Codable, Sendable {
+    public var shares: [ShareSpec]
+    public init(shares: [ShareSpec]) { self.shares = shares }
+}
+
 public struct OKReply: Codable, Sendable {
     public var ok: Bool = true
     public var state: String
