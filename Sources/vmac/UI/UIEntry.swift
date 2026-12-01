@@ -139,14 +139,14 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         showMain()
-        NSApp.activate()
+        bringForward()
         signal(SIGUSR1, SIG_IGN)
         let s = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
         s.setEventHandler {
             MainActor.assumeIsolated {
                 if let p = UIInstance.takeSelect() { VMLibrary.shared.select(path: p) }
                 (NSApp.delegate as? UIAppDelegate)?.showMain()
-                NSApp.activate()
+                (NSApp.delegate as? UIAppDelegate)?.bringForward()
             }
         }
         s.resume()
@@ -191,8 +191,22 @@ final class UIAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation
             if !w.setFrameUsingName("VMacMain") { w.center() }
             mainWindow = w
         }
+        if mainWindow?.isMiniaturized == true { mainWindow?.deminiaturize(nil) }
         mainWindow?.makeKeyAndOrderFront(nil)
     }
+
+    /// Makes the window frontmost and switches to its Space. `vmac ui` starts this process in the background,
+    /// and since macOS 14 a background app's `NSApp.activate()` is ignored unless the front app yields, so the
+    /// window would open behind the terminal. The older call still activates; activating switches Spaces.
+    func bringForward() {
+        NSApp.unhide(nil)
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
+        Self.forceActivate()
+        mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @available(macOS, deprecated: 14)
+    private static func forceActivate() { NSApp.activate(ignoringOtherApps: true) }
 
     @objc func showSettings(_ sender: Any?) {
         if settingsWindow == nil {
