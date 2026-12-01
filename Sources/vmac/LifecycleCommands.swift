@@ -309,8 +309,9 @@ func runningBundle(_ globals: Globals) throws -> VMBundle {
 
 // MARK: window
 
-struct View: AsyncParsableCommand {
+struct ViewCmd: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
+        commandName: "view",
         abstract: "Show a running VM in a window (or fullscreen).",
         discussion: """
         With an external monitor the VM can own the whole display, like a second computer:
@@ -470,8 +471,8 @@ struct Info: ParsableCommand {
     }
 }
 
-struct List: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "List VMs (below this folder, plus registered ones unless VMAC_SCOPE=strict).")
+struct ListCmd: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "list", abstract: "List VMs (below this folder, plus registered ones unless VMAC_SCOPE=strict).")
     @OptionGroup var globals: Globals
 
     func run() throws {

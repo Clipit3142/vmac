@@ -6,6 +6,9 @@ let arguments = CommandLine.arguments
 if arguments.count >= 2, arguments[1] == "__host" {
     HostEntry.main(Array(arguments.dropFirst(2)))
 }
+if arguments.count >= 2, arguments[1] == "__ui" {
+    UIEntry.main(Array(arguments.dropFirst(2)))
+}
 
 Task { @MainActor in
     await VMacCLI.main()

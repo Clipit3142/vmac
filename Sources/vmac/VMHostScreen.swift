@@ -153,8 +153,11 @@ extension VMHost {
         var quality = ScreenDefaults.quality
         var region: CGRect?        // in `space` units
         var space = CoordSpace.shot
+        /// A thumbnail for a viewer (the settings window): doesn't change the "shot" scale agents rely on.
+        var preview = false
 
         init(_ q: [String: String] = [:]) throws {
+            preview = q["preview"] == "1" || q["preview"] == "true"
             if let f = q["format"] {
                 guard let v = ImageFormat(rawValue: f.lowercased() == "jpg" ? "jpeg" : f.lowercased()) else { throw VMacError(.usage, "format must be png or jpeg") }
                 format = v
@@ -191,7 +194,7 @@ extension VMHost {
         }
         let scaled = ImageCodec.scaled(img, maxWidth: o.maxWidth)
         let scale = Double(scaled.width) / Double(img.width)
-        if o.region == nil { shotScale = scale }
+        if o.region == nil && !o.preview { shotScale = scale }
         let data = try ImageCodec.encode(scaled, format: o.format, quality: o.quality)
         let info = ShotInfo(width: scaled.width, height: scaled.height, frameWidth: frame.width, frameHeight: frame.height,
                             scale: scale, frameId: frameCounter, format: o.format.rawValue)

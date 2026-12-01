@@ -64,7 +64,7 @@ struct Create: AsyncParsableCommand {
             req.data = try dataDisks.map(Self.parseData)
             req.drives = drives?.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
             req.display = display
-            req.password = password
+            req.password = password ?? ProcessInfo.processInfo.environment[CreateOptions.passwordEnv].flatMap { $0.isEmpty ? nil : $0 }
             req.fullName = fullName
             req.sudoNoPassword = sudoNopasswd
             var region = RegionSpec()

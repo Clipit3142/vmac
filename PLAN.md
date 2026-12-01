@@ -4,11 +4,11 @@ A Swift CLI (`vmac`) that creates and runs macOS virtual machines using Apple's 
 It offers an optional native window, a fullscreen "takeover" mode, resource caps with overrides, multi-drive
 storage, and a local automation API plus an MCP server so LLM agents can see and drive the VM.
 
-Status (2026-11-30): **P1–P4 done** (QA'd by the user; follow-ups: ⌃⌥⌘ host shortcuts, external-monitor
+Status (2026-12-01): **P1–P4 done** (QA'd by the user; follow-ups: ⌃⌥⌘ host shortcuts, external-monitor
 takeover, faster `stop` after a drive loss); **P5 done** (screen/input API, OCR, typing, `cp`, `clipboard`, `exec --gui`, quick wins
 R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10. **P6 done** (`vmac mcp`,
 `llm install`, strict scope; findings in §12). **P7 done** (`perf`, profiles, stop = suspend, `disk move`;
-results in §12b).
+results in §12b). **P8 built** (`vmac ui` settings window; as built in §12a; waiting for hands-on QA).
 ✅ = verified on this machine.
 
 ---
@@ -468,6 +468,38 @@ setting can't be valid in one and rejected in the other.
 - **New VM:** a step-by-step `vmac create` that previews disk placement and caps before writing anything.
 - Built with the macOS design guidance (macOS 27 window chrome, Liquid Glass where it fits).
 
+### As built (P8)
+- **Process:** `vmac ui` spawns a detached `vmac __ui` (log `~/.vmac/ui.log`, pid `~/.vmac/ui.pid`); a
+  second `vmac ui` sends SIGUSR1 to bring it forward and select `--vm`. SwiftUI's App lifecycle opened no
+  window at launch in this LSUIElement bundle (VM hosts stay out of the Dock), so the app is an AppKit shell
+  (hand-built menu bar, NSWindow + NSHostingController with toolbar/title bridging) around SwiftUI views.
+  The CLI's `View` and `List` commands were renamed `ViewCmd`/`ListCmd` (same command names) because they
+  shadowed SwiftUI's types.
+- **One set of rules:** `VMacCore/Settings.swift` holds `ConfigRules` (create-only keys, when a change
+  applies: now / next start / guest setup / creation, validation incl. caps, save, notes) used by both
+  `config set` and the window, and `CreateOptions` (New VM choices → `vmac create` arguments).
+- **Commands run through the CLI:** start, stop/suspend, shutdown, force stop, view, pause/resume, `config
+  apply`, snapshots, `disk move`, `perf bench` and `create` run this same binary as a child process, so the
+  window can't drift from the CLI. New VM's review step runs `create --dry-run`; the real create is detached
+  (survives the window) and logs to `~/.vmac/logs/create-<name>-<time>.log`, which the sidebar tails. A chosen
+  password goes through `VMAC_CREATE_PASSWORD`, never argv.
+- **Thumbnails:** `GET /v1/screen?preview=1` (640 px JPEG every 4 s for running VMs) doesn't change the
+  "shot" scale agents' coordinates depend on.
+- **Edits** stay in a per-VM draft until Save; vmac.json changed elsewhere reloads when there's no draft, or
+  shows "changed on disk". Quitting with unsaved drafts asks first.
+- **Tabs:** Overview (live thumbnail, state, IP, copy password / ssh command), Hardware (CPU and memory
+  sliders with cap, performance cores and hard limit; inline override with its risk; display presets incl.
+  "match this screen"; graphics; audio), Storage (disks with real usage and drive, Move Disks To…, sync and
+  caching, snapshots take/restore/delete, saved session size/location/discard, drives with rank and free
+  bar), Region (searchable locale/time zone pickers and ordered language/keyboard lists from macOS's own
+  lists, units etc., Apply to VM), Guest (appearance, automation defaults, lean guest, clipboard (disabled:
+  not implemented yet), account read-only), Performance (profile, stop action, opens as, screen capture,
+  saved-session drive, warm snapshot, last cold start/resume/benchmark, host pressure and `perf`
+  suggestions, Run Benchmark), Advanced (overrides with risks, network, shared folders, input devices,
+  window input mode/system keys/screen, open vmac.json). VMac ▸ Settings (⌘,) edits the storage pool.
+- **Checking without clicks:** hidden `__ui` options `--tab <name>`, `--new-vm`, `--edit key=value` and
+  `--snapshot <dir>` (renders the windows to PNG, then quits; works with the screen off).
+
 ---
 
 ## 12b. Performance and optimization settings
@@ -603,7 +635,7 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P5 ✅ | Screen/input API, OCR, typing, exec/files/clipboard | TextEdit driven live through the CLI (typing, chords, drag-select, copy, scroll) |
 | P6 ✅ | MCP, skill, `llm install`, strict scope | Claude Code completes a task in the VM using only the skill (Sonnet, Bash blocked: Calculator 1234×5678 → 7,006,652 in 28 s) |
 | P7 ✅ | Performance (§12b): profiles, stop = suspend, lean guest, `disk move`, balloon, `perf` | every lever measured (§12b P7 results); resume 11–14 s vs 28–56 s cold start; balloon and host caching rejected on measurement |
-| P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` |
+| P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` (built; QA pending) |
 | P9 | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | — |
 | P10 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |
 | P11 | Docs, `--json` everywhere, polish | — |

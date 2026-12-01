@@ -16,6 +16,7 @@ scripts/test.sh             # unit tests (builds outside ~/Desktop; see the scri
 ## Use
 
 ```bash
+vmac ui                             # settings window: your VMs, live state, every setting, New VM
 vmac doctor                         # check this Mac, the build, storage, installer cache
 vmac storage list                   # drives, speed rank, usable space
 vmac storage bench ed256gb          # measure a drive's real speed (refines the rank)
@@ -44,6 +45,25 @@ vmac config set memory=6G cpu=4     # applies on next start; caps checked
 vmac config apply                   # re-apply region and guest defaults to the running VM
 vmac delete                         # remove disks, snapshots, password
 ```
+
+### Settings window
+
+`vmac ui` opens a native window (it detaches, so the terminal returns; running it again brings the window
+forward, `--vm dev` selects a VM). The sidebar lists registered VMs and those below the folder you ran it in,
+with their state and a live thumbnail of running ones. Each VM has tabs for Overview, Hardware, Storage,
+Region, Guest, Performance and Advanced:
+
+- Edits stay in the window until you press Save (⌘S). They're checked with the same rules as `vmac config
+  set`: caps are shown under the CPU, memory and display controls, going over one asks for its override
+  inline, and fixed-at-creation fields are read-only.
+- Badges say when a change takes effect: "applies on restart" for a running or suspended VM, "apply to
+  guest" for region and guest settings (Apply to VM runs `vmac config apply`).
+- Start, stop, show window, snapshots, disk moves and the benchmark run the same `vmac` commands you'd type.
+  Their output shows in the bar at the bottom.
+- New VM (⌘N) walks through name, profile, hardware, region and account. The review step runs `vmac create
+  --dry-run` with those choices, so it shows exactly the placement and caps the real run will use. Creation
+  then runs in the background (log in `~/.vmac/logs/`) and survives closing the window.
+- VMac ▸ Settings (⌘,) picks which drives new VMs may use (the storage pool).
 
 ### Performance
 
@@ -193,8 +213,7 @@ snapshot), `start` (background or `--foreground`, headless/window/fullscreen, re
 the control socket, StorageGuard, input modes (`input-mode`, `start --view-only`, ⌃⌥⌘I), the agent
 indicator, the screen/input API (`screen`, `input`, `start --wait/--timing`; P5), and the MCP server and
 skill (`mcp`, `llm install|uninstall|prompt`; P6), and performance (`perf`, `perf bench`, profiles,
-stop = suspend, lean guest, warm clean snapshot, `disk list|move`; P7).
+stop = suspend, lean guest, warm clean snapshot, `disk list|move`; P7), and the settings window (`ui`; P8).
 
-Not yet: the settings window (`vmac
-ui`, P8), guest agent over vsock, keyboard layouts other than U.S., data-disk formatting in the guest, the
+Not yet: guest agent over vsock, keyboard layouts other than U.S., data-disk formatting in the guest, the
 vmac network router. See PLAN.md milestones.

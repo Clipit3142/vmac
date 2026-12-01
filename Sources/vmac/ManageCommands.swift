@@ -93,22 +93,19 @@ struct ConfigCmd: ParsableCommand {
                     throw VMacError(.usage, "invalid value: \(error)")
                 }
                 if !rest.isEmpty { new.relabelProfile() }
-                let caps = Caps(memoryInUse: b.runningPID == nil ? RunningVMs.memoryInUse() : RunningVMs.memoryInUse() - cfg.memory)
-                let check = caps.check(cpu: new.cpu, memory: new.memory, display: new.display, overrides: new.overrides)
-                if let e = check.errors.first { throw e.asError }
-                check.warnings.forEach { Output.err("warning: \($0)") }
                 new.uuid = cfg.uuid
-                try new.save(to: b.root)
+                let warnings = try ConfigRules.save(new, old: cfg, bundle: b)
+                warnings.forEach { Output.err("warning: \($0)") }
                 if let pr = profile {
                     print("profile \(pr.rawValue): \(pr.summary)")
                     changes.forEach { print("  \($0)") }
                 } else if new.performance.profile != cfg.performance.profile {
                     print("profile is now \(new.performance.profile.rawValue)")
                 }
-                if b.hasSavedState && b.runningPID == nil {
-                    Output.err("note: \(cfg.name) is suspended; if this changes its hardware (cpu, memory, display, audio, disks, shares), the saved session can't be resumed and the next start boots fresh")
-                }
-                print(b.runningPID != nil ? "saved; applies on next start" : "saved")
+                let changed = ConfigRules.changedKeys(cfg, new)
+                ConfigRules.notes(changed: changed, running: b.runningPID != nil, suspended: b.hasSavedState)
+                    .forEach { Output.err("note: \($0)") }
+                print("saved")
             }
         }
     }
@@ -132,17 +129,7 @@ struct ConfigCmd: ParsableCommand {
 }
 
 enum ConfigEditor {
-    /// Fields fixed at creation (changing them would break the VM).
-    static let createOnly = ["uuid", "macos", "user", "storage.boot.path", "storage.boot.volumeUUID", "version"]
-
-    static func guardEditable(_ key: String) throws {
-        if createOnly.contains(where: { key == $0 || key.hasPrefix($0 + ".") }) {
-            throw VMacError(.usage, "'\(key)' is fixed when the VM is created")
-        }
-        if key.hasPrefix("storage.") && key.hasSuffix(".size") {
-            throw VMacError(.usage, "disk sizes change with `vmac disk grow` (coming in a later version)")
-        }
-    }
+    static func guardEditable(_ key: String) throws { try ConfigRules.guardEditable(key) }
 
     static func object(_ cfg: VMConfig) throws -> [String: Any] {
         let enc = JSONEncoder()
