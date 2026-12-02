@@ -16,6 +16,8 @@ struct DriveRankList: View {
     @State private var dragKey: String?
     @State private var dragOffset: CGFloat = 0
     @State private var lastTarget: Int?
+    /// The card just dropped: it stays above the others until it has landed.
+    @State private var settlingKey: String?
 
     static let cardHeight: CGFloat = 72
     static let spacing: CGFloat = 8
@@ -64,8 +66,9 @@ struct DriveRankList: View {
         return VStack(spacing: Self.spacing) {
             ForEach(Array(list.enumerated()), id: \.element) { i, ref in
                 let dragging = i == source
+                let onTop = dragging || key(ref) == settlingKey
                 DriveCard(rank: rank(of: i, source: source, target: target), ref: ref, drive: ref.resolve(in: drives),
-                          style: dragging ? .lifted : (isCustom ? .ranked : .automatic)) {
+                          style: dragging ? .lifted : (isCustom ? .ranked : .automatic), solid: onTop) {
                     HStack(spacing: 2) {
                         Button { withAnimation(motion) { move(i, by: -1) } } label: { Image(systemName: "chevron.up") }
                             .disabled(i == 0).help("Higher priority")
@@ -87,7 +90,7 @@ struct DriveRankList: View {
                 }
                 .frame(height: Self.cardHeight)
                 .offset(y: offset(of: i, source: source, target: target))
-                .zIndex(dragging ? 1 : 0)
+                .zIndex(onTop ? 1 : 0)
                 // The dragged card follows the pointer exactly; the others glide.
                 .animation(dragging ? nil : motion, value: target)
                 .gesture(drag(ref, index: i, count: list.count))
@@ -121,11 +124,16 @@ struct DriveRankList: View {
             .onEnded { _ in
                 guard let k = dragKey, let s = refs.firstIndex(where: { key($0) == k }) else { endDrag(); return }
                 let t = target(from: s, count: refs.count)
-                // Moving the item and dropping the offset in one animated change lands it from where it is.
+                // Moving the item and dropping the offset in one animated change lands it from where it is;
+                // it stays on top until the spring has settled, so it never slides under a neighbour.
+                settlingKey = k
                 withAnimation(motion) {
                     let r = refs.remove(at: s)
                     refs.insert(r, at: t)
                     endDrag()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    if settlingKey == k && dragKey == nil { settlingKey = nil }
                 }
             }
     }
@@ -189,7 +197,13 @@ struct DriveCard<Controls: View>: View {
     let ref: DriveRef
     let drive: Drive?
     let style: Style
+    /// Opaque while it's above other cards (dragged, or landing after a drop) so they don't show through.
+    var solid = false
     @ViewBuilder let controls: () -> Controls
+
+    init(rank: Int?, ref: DriveRef, drive: Drive?, style: Style, solid: Bool = false, @ViewBuilder controls: @escaping () -> Controls) {
+        self.rank = rank; self.ref = ref; self.drive = drive; self.style = style; self.solid = solid; self.controls = controls
+    }
 
     var icon: String {
         guard let d = drive else { return "externaldrive.badge.xmark" }
@@ -234,15 +248,16 @@ struct DriveCard<Controls: View>: View {
         .frame(maxHeight: .infinity)
         .background {
             if style != .unused {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(style == .lifted ? AnyShapeStyle(.background) : AnyShapeStyle(.quaternary.opacity(0.6)))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(style == .lifted ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1))
+                let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                shape.fill(Color(nsColor: .windowBackgroundColor)).opacity(solid ? 1 : 0)
+                    .overlay(shape.fill(.quaternary.opacity(0.6)))
+                    .overlay(shape.strokeBorder(Color.accentColor.opacity(style == .lifted ? 0.6 : 0), lineWidth: 1))
                     .shadow(color: .black.opacity(style == .lifted ? 0.28 : 0), radius: style == .lifted ? 12 : 0, y: style == .lifted ? 6 : 0)
             }
         }
         .scaleEffect(style == .lifted ? 1.025 : 1)
         .animation(.spring(response: 0.25, dampingFraction: 0.75), value: style == .lifted)
+        .animation(.easeOut(duration: 0.25), value: solid)
         .opacity(style == .unused ? 0.85 : 1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
