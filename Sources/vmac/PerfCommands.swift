@@ -34,6 +34,10 @@ struct PerfCmd: AsyncParsableCommand {
                 return [p.rawValue, "\(v.display.width)x\(v.display.height)@\(v.display.ppi)", v.audioOutput ? "on" : "off", v.stopAction.rawValue,
                         v.window.rawValue, v.caching.rawValue, p.summary]
             }
+            if globals.json {
+                Output.json(rows.map { r in Dictionary(uniqueKeysWithValues: zip(["profile", "display", "audio", "stopAction", "window", "caching", "summary"], r)) })
+                return
+            }
             Output.table(rows, header: ["PROFILE", "DISPLAY", "AUDIO", "STOP", "OPENS", "CACHING", "FOR"])
             print("\nApply with `vmac config set performance.profile=agent` or `vmac create --profile agent`.")
             print("All profiles turn on lean guest; changing any of these settings by hand makes the profile `custom`.")

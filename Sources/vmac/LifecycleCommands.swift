@@ -313,7 +313,7 @@ struct Suspend: AsyncParsableCommand {
 func runningBundle(_ globals: Globals) throws -> VMBundle {
     let b = try globals.bundle()
     guard b.runningPID != nil else {
-        throw VMacError(.wrongState, "\((try? b.loadConfig().name) ?? "the VM") isn't running", hint: "vmac start")
+        throw VMacError(.wrongState, "\((try? b.loadConfig().name) ?? "the VM") isn't running", hint: "vmac start --vm \(b.root.path)")
     }
     return b
 }
@@ -484,7 +484,7 @@ struct Info: ParsableCommand {
 
 struct ListCmd: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "list", abstract: "List VMs (below this folder, plus registered ones unless VMAC_SCOPE=strict).")
-    @OptionGroup var globals: Globals
+    @OptionGroup var globals: JSONOption
 
     func run() throws {
         try runSync(json: globals.json) {
@@ -514,13 +514,73 @@ struct Logs: ParsableCommand {
     func run() throws {
         try runSync(json: globals.json) {
             let b = try globals.bundle()
-            guard FileManager.default.fileExists(atPath: b.hostLogURL.path) else { print("no log yet"); return }
+            guard FileManager.default.fileExists(atPath: b.hostLogURL.path) else {
+                if globals.json { Output.json([LogLine]()) } else { print("no log yet") }
+                return
+            }
+            if globals.json {
+                try LogLine.emit(path: b.hostLogURL.path, lines: lines, follow: follow, parse: LogLine.hostLine)
+                return
+            }
             var args = ["/usr/bin/tail", "-n", "\(lines)"]
             if follow { args.append("-F") }
             args.append(b.hostLogURL.path)
             let cargs = args.map { strdup($0) } + [nil]
             execv(args[0], cargs)
             throw VMacError(.io, "couldn't run tail: \(String(cString: strerror(errno)))")
+        }
+    }
+}
+
+/// A log line as JSON: `vmac logs --json` and `vmac net log --json` (one array, or one object per line with --follow).
+struct LogLine: Encodable {
+    var time: String
+    var kind: String?
+    var message: String
+
+    /// "[2026-12-02T07:55:28Z] text"
+    static func hostLine(_ l: String) -> LogLine {
+        if l.hasPrefix("["), let close = l.firstIndex(of: "]") {
+            return LogLine(time: String(l[l.index(after: l.startIndex)..<close]), message: l[l.index(after: close)...].trimmingCharacters(in: .whitespaces))
+        }
+        return LogLine(time: "", message: l)
+    }
+
+    /// "2026-12-02T07:55:06Z allow   tcp …"
+    static func netLine(_ l: String) -> LogLine {
+        let f = l.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard f.count == 3 else { return LogLine(time: "", message: l) }
+        return LogLine(time: String(f[0]), kind: String(f[1]), message: f[2].trimmingCharacters(in: .whitespaces))
+    }
+
+    static func emit(path: String, lines: Int, follow: Bool, filter: (LogLine) -> Bool = { _ in true }, parse: (String) -> LogLine) throws {
+        let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        let all = text.split(separator: "\n").map { parse(String($0)) }.filter(filter)
+        let last = Array(all.suffix(max(1, lines)))
+        guard follow else { Output.json(last); return }
+        // JSON lines: one compact object per line, then new lines as they arrive.
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        func put(_ l: LogLine) { if let d = try? enc.encode(l) { print(String(decoding: d, as: UTF8.self)); fflush(stdout) } }
+        last.forEach(put)
+        guard let h = FileHandle(forReadingAtPath: path) else { return }
+        var offset = (try? h.seekToEnd()) ?? 0
+        var pending = ""
+        while true {
+            Thread.sleep(forTimeInterval: 0.5)
+            let size = ((try? FileManager.default.attributesOfItem(atPath: path)[.size]) as? NSNumber)?.uint64Value ?? 0
+            if size < offset { offset = 0 }   // rotated or truncated
+            guard size > offset, let fh = FileHandle(forReadingAtPath: path) else { continue }
+            try? fh.seek(toOffset: offset)
+            let data = (try? fh.readToEnd()) ?? Data()
+            try? fh.close()
+            offset += UInt64(data.count)
+            pending += String(decoding: data, as: UTF8.self)
+            while let nl = pending.firstIndex(of: "\n") {
+                let line = parse(String(pending[..<nl]))
+                pending = String(pending[pending.index(after: nl)...])
+                if filter(line) { put(line) }
+            }
         }
     }
 }
@@ -536,10 +596,8 @@ struct Delete: ParsableCommand {
             let c = try b.loadConfig()
             guard b.runningPID == nil else { throw VMacError(.wrongState, "stop \(c.name) first") }
             let drives = DriveScanner.scan()
-            if !yes {
-                print("Permanently delete VM '\(c.name)' (disks, snapshots, password) at \(b.root.path)? This can't be undone. [y/N] ", terminator: "")
-                guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
-            }
+            guard try Output.confirm("Permanently delete VM '\(c.name)' (disks, snapshots, password) at \(b.root.path)? This can't be undone.",
+                                     yes: yes, json: globals.json) else { return }
             let fm = FileManager.default
             b.discardState()
             for d in [c.storage.boot] + c.storage.data where d.volumeUUID != nil {
@@ -549,8 +607,8 @@ struct Delete: ParsableCommand {
             for u in [b.dotDir, b.configURL, b.credentialsURL] { try? fm.removeItem(at: u) }
             var reg = Registry.load(); reg.unregister(path: b.root.path); try? reg.save()
             let left = (try? fm.contentsOfDirectory(atPath: b.root.path))?.filter { $0 != ".DS_Store" } ?? []
-            if left.isEmpty { try? fm.removeItem(at: b.root); print("deleted \(c.name)") }
-            else { print("deleted \(c.name); kept \(left.count) other file(s) in \(b.root.path)") }
+            if left.isEmpty { try? fm.removeItem(at: b.root); Output.done(globals.json, "deleted \(c.name)") }
+            else { Output.done(globals.json, "deleted \(c.name); kept \(left.count) other file(s) in \(b.root.path)") }
         }
     }
 }

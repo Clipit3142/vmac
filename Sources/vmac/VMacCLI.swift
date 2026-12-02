@@ -16,7 +16,7 @@ struct VMacCLI: AsyncParsableCommand {
             Create.self, Clone.self, UICmd.self, Start.self, Stop.self, Restart.self, Pause.self, Resume.self, Suspend.self,
             ViewCmd.self, Hide.self, InputModeCmd.self, Status.self, ListCmd.self, Info.self, Logs.self, Delete.self,
             PerfCmd.self, DiskCmd.self, ShareCmd.self, NetCmd.self, ScreenCmd.self, InputCmd.self, Exec.self, SSH.self, Cp.self, ClipboardCmd.self, MCPCmd.self, LLMCmd.self,
-            ConfigCmd.self, StorageCmd.self, SnapshotCmd.self, Reset.self, IPSWCmd.self, Doctor.self,
+            ConfigCmd.self, StorageCmd.self, SnapshotCmd.self, Reset.self, IPSWCmd.self, Doctor.self, Completion.self,
         ]
     )
 }
@@ -67,6 +67,42 @@ enum Output {
     }
 }
 
+/// `--json` for commands that don't act on a VM (storage, ipsw, llm).
+struct JSONOption: ParsableArguments {
+    @Flag(name: .long, help: "Machine-readable JSON output.") var json = false
+}
+
+extension Output {
+    struct Done: Encodable {
+        var message: String
+        var warnings: [String]?
+        var notes: [String]?
+        var details: [String: String]?
+    }
+
+    /// A command's outcome: the message (then warnings and notes) for people, or one JSON object with --json.
+    static func done(_ json: Bool, _ message: String, warnings: [String] = [], notes: [String] = [], details: [String: String] = [:]) {
+        if json {
+            Output.json(Done(message: message, warnings: warnings.isEmpty ? nil : warnings, notes: notes.isEmpty ? nil : notes,
+                             details: details.isEmpty ? nil : details))
+            return
+        }
+        print(message)
+        warnings.forEach { print("warning: \($0)") }
+        notes.forEach { print("note: \($0)") }
+    }
+
+    /// Asks before something that can't be undone. With --json nobody is there to answer, so --yes is required.
+    static func confirm(_ question: String, yes: Bool, json: Bool) throws -> Bool {
+        if yes { return true }
+        if json { throw VMacError(.usage, "this needs confirmation; pass --yes along with --json") }
+        print(question + " [y/N] ", terminator: "")
+        fflush(stdout)
+        guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return false }
+        return true
+    }
+}
+
 extension ByteSize: ExpressibleByArgument {
     public init?(argument: String) { self.init(parsing: argument) }
 }
@@ -80,3 +116,21 @@ extension WindowMode: ExpressibleByArgument {}
 extension InputMode: ExpressibleByArgument {}
 extension PerfProfile: ExpressibleByArgument {}
 extension StopAction: ExpressibleByArgument {}
+
+struct Completion: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Print a shell completion script for zsh, bash or fish.",
+        discussion: """
+          zsh:   mkdir -p ~/.zfunc && vmac completion zsh > ~/.zfunc/_vmac
+                 then in ~/.zshrc, before compinit: fpath=(~/.zfunc $fpath)
+          bash:  vmac completion bash > ~/.vmac-completion.bash && echo 'source ~/.vmac-completion.bash' >> ~/.bashrc
+          fish:  vmac completion fish > ~/.config/fish/completions/vmac.fish
+        """)
+    @Argument(help: "zsh, bash or fish.") var shell: String
+    func run() throws {
+        guard let sh = CompletionShell(rawValue: shell.lowercased()) else {
+            throw ValidationError("unknown shell '\(shell)': use zsh, bash or fish")
+        }
+        print(VMacCLI.completionScript(for: sh))
+    }
+}

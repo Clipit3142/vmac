@@ -54,7 +54,7 @@ struct Create: AsyncParsableCommand {
     @Flag(help: "Show what would be created without creating anything.") var dryRun = false
     @Option(help: "Copy an existing VM instead of installing: NAME or NAME:SNAPSHOT (like `vmac clone`, plus the hardware, display, profile, network, share and region options).") var from: String?
 
-    @OptionGroup var globals: Globals
+    @OptionGroup var globals: JSONOption
 
     @MainActor
     func run() async throws {

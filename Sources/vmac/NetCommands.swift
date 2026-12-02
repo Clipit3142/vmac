@@ -208,7 +208,11 @@ struct NetCmd: ParsableCommand {
                 let b = try globals.bundle()
                 let path = b.dotDir.appendingPathComponent("net.log").path
                 guard FileManager.default.fileExists(atPath: path) else {
-                    print("no traffic log yet (it starts when the VM runs with network mode vmac)")
+                    if globals.json { Output.json([LogLine]()) } else { print("no traffic log yet (it starts when the VM runs with network mode vmac)") }
+                    return
+                }
+                if globals.json {
+                    try LogLine.emit(path: path, lines: lines, follow: follow, filter: { !blocked || $0.kind == "block" }, parse: LogLine.netLine)
                     return
                 }
                 let tail = Process()
@@ -294,6 +298,8 @@ struct NetCmd: ParsableCommand {
     }
 }
 
+struct NetEditReply: Encodable { var message: String; var live: String; var warnings: [String]? }
+
 enum NetSync {
     /// Edits the network settings, saves them, and pushes them to the running VM.
     static func edit(_ globals: Globals, done: String, _ change: (inout NetworkSpec) throws -> Void) throws {
@@ -303,7 +309,10 @@ enum NetSync {
         try change(&new.network)
         let warnings = try ConfigRules.save(new, old: old, bundle: b)
         let live = push(b, new.network, running: old)
-        if globals.json { Output.json(["message": done, "live": live ?? "not running", "warnings": warnings.joined(separator: "; ")]); return }
+        if globals.json {
+            Output.json(NetEditReply(message: done, live: live ?? "not running", warnings: warnings.isEmpty ? nil : warnings))
+            return
+        }
         print(done)
         warnings.forEach { print("warning: \($0)") }
         if let l = live { print(l) }

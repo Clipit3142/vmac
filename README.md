@@ -3,7 +3,7 @@
 Create and run macOS virtual machines from the terminal with Apple's Virtualization.framework.
 A VM is a folder; a fresh VM is a clean macOS install with a single `admin` user.
 
-Design and roadmap: [PLAN.md](PLAN.md).
+Design and roadmap: [PLAN.md](PLAN.md). Every command and option: [docs/CLI.md](docs/CLI.md).
 
 ## Build and install
 
@@ -46,6 +46,11 @@ vmac net allow github.com           # network rules (new VMs reach the internet,
 vmac config apply                   # re-apply region and guest defaults to the running VM
 vmac delete                         # remove disks, snapshots, password
 ```
+
+Every command takes `--json` for scripts: errors come back as `{"error": {"code", "message", "hint"}}` with a
+non-zero exit code, and commands that ask first (`delete`, `reset`, …) need `--yes` with it. Shell completion:
+`vmac completion zsh|bash|fish` (install steps in `vmac completion --help`). Details in
+[docs/CLI.md](docs/CLI.md#conventions).
 
 ### Disks, clones and shared folders
 
@@ -288,7 +293,7 @@ indicator, the screen/input API (`screen`, `input`, `start --wait/--timing`; P5)
 skill (`mcp`, `llm install|uninstall|prompt`; P6), and performance (`perf`, `perf bench`, profiles,
 stop = suspend, lean guest, warm clean snapshot, `disk list|move`; P7), the settings window (`ui`; P8),
 disks, clones and shared folders (`disk add|grow|remove`, `clone`, `create --from`, `share`,
-`start --without-data`; P9), and the vmac network router (`network: vmac`, `net`; P10, the default for
-new VMs).
+`start --without-data`; P9), the vmac network router (`network: vmac`, `net`; P10, the default for
+new VMs), and `--json` on every command, `completion` and the generated reference (P11).
 
 Not yet: guest agent over vsock, keyboard layouts other than U.S. See PLAN.md milestones.

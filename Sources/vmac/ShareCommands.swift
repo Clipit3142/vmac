@@ -112,7 +112,7 @@ enum ShareSync {
         if let e = check.errors.first { throw e.asError }
         _ = try ConfigRules.save(new, old: old, bundle: b)
         let live = push(b, new.shares)
-        if json { Output.json(["message": done, "live": live ?? "not running"]); return }
+        if json { Output.json(NetEditReply(message: done, live: live ?? "not running", warnings: check.warnings.isEmpty ? nil : check.warnings)); return }
         print(done)
         check.warnings.forEach { print("warning: \($0)") }
         if let l = live { print(l) }

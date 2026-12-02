@@ -21,7 +21,7 @@ struct Clone: AsyncParsableCommand {
     @Option(name: .long, help: "Put the disks on this drive (copies instead of cloning).") var drive: String?
     @Option(name: .long, help: "Lift a cap: disk.") var override: [String] = []
     @Flag(name: .long, help: "Show what would happen without doing it.") var dryRun = false
-    @OptionGroup var globals: Globals
+    @OptionGroup var globals: JSONOption
 
     @MainActor
     func run() async throws {

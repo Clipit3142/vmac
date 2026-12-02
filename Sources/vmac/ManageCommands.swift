@@ -46,18 +46,26 @@ struct ConfigCmd: ParsableCommand {
 
     struct Get: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Print one setting, e.g. `vmac config get display.width`.")
-        @Argument var key: String
+        @Argument(help: "Dotted path, e.g. memory or display.width.") var key: String
         @OptionGroup var globals: Globals
         func run() throws {
             try runSync(json: globals.json) {
                 let obj = try ConfigEditor.object(try globals.bundle().loadConfig())
                 guard let v = ConfigEditor.get(obj, path: key) else { throw VMacError(.usage, "no setting '\(key)'") }
-                if let s = v as? String { print(s) } else {
+                if let s = v as? String, !globals.json { print(s) } else {
                     let d = try JSONSerialization.data(withJSONObject: v, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed])
                     print(String(decoding: d, as: UTF8.self))
                 }
             }
         }
+    }
+
+    struct SetReply: Encodable {
+        var message: String
+        var changed: [String]
+        var profile: [String]?
+        var warnings: [String]?
+        var notes: [String]?
     }
 
     struct Set: ParsableCommand {
@@ -97,27 +105,41 @@ struct ConfigCmd: ParsableCommand {
                 do { new = try JSONDecoder().decode(VMConfig.self, from: JSONSerialization.data(withJSONObject: obj)) } catch {
                     throw VMacError(.usage, "invalid value: \(error)")
                 }
+                // A key vmac doesn't know is dropped by decoding: catch typos instead of saying "saved".
+                let back = try ConfigEditor.object(new)
+                for (key, value) in rest where value != "null" && ConfigEditor.get(back, path: key) == nil {
+                    throw VMacError(.usage, "no setting '\(key)'", hint: "`vmac config show` lists them")
+                }
                 if !rest.isEmpty { new.relabelProfile() }
                 new.uuid = cfg.uuid
                 let warnings = try ConfigRules.save(new, old: cfg, bundle: b)
-                warnings.forEach { Output.err("warning: \($0)") }
+                var info: [String] = []
                 if let pr = profile {
-                    print("profile \(pr.rawValue): \(pr.summary)")
-                    changes.forEach { print("  \($0)") }
+                    info.append("profile \(pr.rawValue): \(pr.summary)")
+                    info += changes.map { "  \($0)" }
                 } else if new.performance.profile != cfg.performance.profile {
-                    print("profile is now \(new.performance.profile.rawValue)")
+                    info.append("profile is now \(new.performance.profile.rawValue)")
                 }
-                var changed = ConfigRules.changedKeys(cfg, new)
+                let allChanged = ConfigRules.changedKeys(cfg, new)
+                var changed = allChanged
+                var notes: [String] = []
                 if changed.contains(where: { $0.hasPrefix("shares") }), let live = ShareSync.push(b, new.shares) {
                     if !live.hasPrefix("note:") { changed.removeAll { $0.hasPrefix("shares") } }
-                    Output.err(live.hasPrefix("note:") ? live : "shared folders: \(live)")
+                    notes.append(live.hasPrefix("note: ") ? String(live.dropFirst(6)) : "shared folders: \(live)")
                 }
                 if changed.contains(where: ConfigRules.isLiveNetwork), let live = NetSync.push(b, new.network, running: cfg) {
                     if !live.hasPrefix("note:") { changed.removeAll(where: ConfigRules.isLiveNetwork) }
-                    Output.err(live.hasPrefix("note:") ? live : "network: \(live)")
+                    notes.append(live.hasPrefix("note: ") ? String(live.dropFirst(6)) : "network: \(live.replacingOccurrences(of: "\n", with: "; "))")
                 }
-                ConfigRules.notes(changed: changed, running: b.runningPID != nil, suspended: b.hasSavedState)
-                    .forEach { Output.err("note: \($0)") }
+                notes += ConfigRules.notes(changed: changed, running: b.runningPID != nil, suspended: b.hasSavedState)
+                if globals.json {
+                    Output.json(SetReply(message: "saved", changed: allChanged, profile: info.isEmpty ? nil : info,
+                                         warnings: warnings.isEmpty ? nil : warnings, notes: notes.isEmpty ? nil : notes))
+                    return
+                }
+                warnings.forEach { Output.err("warning: \($0)") }
+                info.forEach { print($0) }
+                notes.forEach { Output.err("note: \($0)") }
                 print("saved")
             }
         }
@@ -135,7 +157,7 @@ struct ConfigCmd: ParsableCommand {
                 p.arguments = [editor, b.configURL.path]
                 try p.run(); p.waitUntilExit()
                 _ = try b.loadConfig()
-                print("vmac.json is valid")
+                Output.done(globals.json, "vmac.json is valid")
             }
         }
     }
@@ -167,7 +189,9 @@ enum ConfigEditor {
         }
         let existing = get(obj, path: path)
         let value: Any
-        if existing is Bool || raw == "true" || raw == "false" { value = (raw == "true" || raw == "yes" || raw == "on") }
+        if raw == "null" { value = NSNull() }   // clears an optional setting (others go back to their default)
+        else if existing is [Any] && raw.isEmpty { value = [String]() }
+        else if existing is Bool || raw == "true" || raw == "false" { value = (raw == "true" || raw == "yes" || raw == "on") }
         else if existing is Int || existing is Double, let n = Int(raw) { value = n }
         else if existing is [Any] { value = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
         else { value = raw }
@@ -223,9 +247,10 @@ struct StorageCmd: ParsableCommand {
 
     struct Add: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Add a drive to the pool (name, UUID or mount path).")
-        @Argument var drive: String
+        @Argument(help: "Drive name, volume UUID or mount path (see `vmac storage list`).") var drive: String
+        @OptionGroup var opts: JSONOption
         func run() throws {
-            try runSync {
+            try runSync(json: opts.json) {
                 var pool = StoragePool.load()
                 let drives = DriveScanner.scan(bench: pool.bench)
                 guard let d = StoragePool.match(drive, in: drives) else { throw VMacError(.notFound, "no mounted drive '\(drive)'") }
@@ -240,16 +265,17 @@ struct StorageCmd: ParsableCommand {
                     pool.members.append(.init(volumeUUID: d.volumeUUID, name: d.name, addedAt: Date()))
                 }
                 try pool.save()
-                print("added \(d.name) (\(d.kindLabel), \(d.usable) usable)")
+                Output.done(opts.json, "added \(d.name) (\(d.kindLabel), \(d.usable) usable)")
             }
         }
     }
 
     struct Remove: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Remove a drive from the pool (existing VMs keep their disks).")
-        @Argument var drive: String
+        @Argument(help: "Drive name, volume UUID or mount path (see `vmac storage list`).") var drive: String
+        @OptionGroup var opts: JSONOption
         func run() throws {
-            try runSync {
+            try runSync(json: opts.json) {
                 var pool = StoragePool.load()
                 let drives = DriveScanner.scan()
                 let uuid = StoragePool.match(drive, in: drives)?.volumeUUID ?? drive
@@ -259,21 +285,22 @@ struct StorageCmd: ParsableCommand {
                 pool.members.removeAll { $0.volumeUUID == uuid || $0.name == drive }
                 if pool.defaultVolumeUUID == uuid { pool.defaultVolumeUUID = nil }
                 try pool.save()
-                print(pool.isAuto ? "removed; pool is back to auto (all eligible drives)" : "removed")
+                Output.done(opts.json, pool.isAuto ? "removed; pool is back to auto (all eligible drives)" : "removed")
             }
         }
     }
 
     struct Default: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Prefer this drive when speeds are equal.")
-        @Argument var drive: String
+        @Argument(help: "Drive name, volume UUID or mount path (see `vmac storage list`).") var drive: String
+        @OptionGroup var opts: JSONOption
         func run() throws {
-            try runSync {
+            try runSync(json: opts.json) {
                 var pool = StoragePool.load()
                 guard let d = StoragePool.match(drive, in: DriveScanner.scan()) else { throw VMacError(.notFound, "no mounted drive '\(drive)'") }
                 pool.defaultVolumeUUID = d.volumeUUID
                 try pool.save()
-                print("default drive: \(d.name)")
+                Output.done(opts.json, "default drive: \(d.name)")
             }
         }
     }
@@ -281,22 +308,29 @@ struct StorageCmd: ParsableCommand {
     struct Bench: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Measure drive speed (writes and deletes a 1G test file).")
         @Argument(help: "Drive name (default: every writable APFS drive).") var drive: String?
+        @OptionGroup var opts: JSONOption
         func run() throws {
-            try runSync {
+            try runSync(json: opts.json) {
                 var pool = StoragePool.load()
                 let drives = DriveScanner.scan(bench: pool.bench)
                 let targets = try drive.map { s in
                     guard let d = StoragePool.match(s, in: drives) else { throw VMacError(.notFound, "no mounted drive '\(s)'") }
                     return [d]
                 } ?? drives.filter { $0.eligibility() == .vmDisks }
+                var results: [[String: String]] = []
                 for d in targets {
-                    print("benchmarking \(d.name)…", terminator: ""); fflush(stdout)
+                    if !opts.json { print("benchmarking \(d.name)…", terminator: ""); fflush(stdout) }
                     let r = try DriveBench.run(on: d)
                     pool.bench[d.volumeUUID] = r
-                    print(String(format: " write %.0f MB/s, read %.0f MB/s, random read %.0f IOPS → rank %d",
-                                 r.seqWriteMBps, r.seqReadMBps, r.randomReadIOPS, r.score))
+                    results.append(["drive": d.name, "writeMBps": String(format: "%.0f", r.seqWriteMBps), "readMBps": String(format: "%.0f", r.seqReadMBps),
+                                    "randomReadIOPS": String(format: "%.0f", r.randomReadIOPS), "rank": "\(r.score)"])
+                    if !opts.json {
+                        print(String(format: " write %.0f MB/s, read %.0f MB/s, random read %.0f IOPS → rank %d",
+                                     r.seqWriteMBps, r.seqReadMBps, r.randomReadIOPS, r.score))
+                    }
                 }
                 try pool.save()
+                if opts.json { Output.json(results) }
             }
         }
     }
@@ -341,13 +375,13 @@ struct SnapshotCmd: ParsableCommand {
 
     struct Create: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Snapshot the stopped VM.")
-        @Argument var name: String
+        @Argument(help: "Snapshot name.") var name: String
         @OptionGroup var globals: Globals
         func run() throws {
             try runSync(json: globals.json) {
                 let b = try globals.bundle()
                 try Snapshots(b).create(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
-                print("snapshot '\(name)' created")
+                Output.done(globals.json, "snapshot '\(name)' created")
             }
         }
     }
@@ -363,33 +397,29 @@ struct SnapshotCmd: ParsableCommand {
     }
     struct Restore: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Roll the stopped VM back to a snapshot (current disk contents are lost).")
-        @Argument var name: String
-        @Flag(name: .long) var yes = false
+        @Argument(help: "Snapshot name.") var name: String
+        @Flag(name: .long, help: "Don't ask for confirmation.") var yes = false
         @OptionGroup var globals: Globals
         func run() throws {
             try runSync(json: globals.json) {
                 let b = try globals.bundle()
-                if !yes {
-                    let newer = Snapshots(b).newerDisks(than: name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
-                    let extra = newer.isEmpty ? "" : " \(newer.joined(separator: ", ")) (added after it) will be emptied."
-                    print("Roll back to '\(name)'? Everything changed since then is lost.\(extra) [y/N] ", terminator: "")
-                    guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
-                }
+                let newer = Snapshots(b).newerDisks(than: name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
+                let extra = newer.isEmpty ? "" : " \(newer.joined(separator: ", ")) (added after it) will be emptied."
+                guard try Output.confirm("Roll back to '\(name)'? Everything changed since then is lost.\(extra)", yes: yes, json: globals.json) else { return }
                 let notes = try Snapshots(b).restore(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
-                print("restored '\(name)'")
-                notes.forEach { print("note: \($0)") }
+                Output.done(globals.json, "restored '\(name)'", notes: notes)
             }
         }
     }
     struct DeleteSnap: ParsableCommand {
         static let configuration = CommandConfiguration(commandName: "delete", abstract: "Delete a snapshot.")
-        @Argument var name: String
+        @Argument(help: "Snapshot name.") var name: String
         @OptionGroup var globals: Globals
         func run() throws {
             try runSync(json: globals.json) {
                 let b = try globals.bundle()
                 try Snapshots(b).delete(name, cfg: try b.loadConfig(), drives: DriveScanner.scan())
-                print("deleted snapshot '\(name)'")
+                Output.done(globals.json, "deleted snapshot '\(name)'")
             }
         }
     }
@@ -397,21 +427,17 @@ struct SnapshotCmd: ParsableCommand {
 
 struct Reset: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Wipe the VM back to the freshly created state ('clean' snapshot).")
-    @Flag(name: .long) var yes = false
+    @Flag(name: .long, help: "Don't ask for confirmation.") var yes = false
     @OptionGroup var globals: Globals
     func run() throws {
         try runSync(json: globals.json) {
             let b = try globals.bundle()
             let c = try b.loadConfig()
-            if !yes {
-                let newer = Snapshots(b).newerDisks(than: "clean", cfg: c, drives: DriveScanner.scan())
-                let extra = newer.isEmpty ? "" : " \(newer.joined(separator: ", ")) (added later) will be emptied."
-                print("Reset \(c.name) to its clean state? Everything inside the VM is lost.\(extra) [y/N] ", terminator: "")
-                guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
-            }
+            let newer = Snapshots(b).newerDisks(than: "clean", cfg: c, drives: DriveScanner.scan())
+            let extra = newer.isEmpty ? "" : " \(newer.joined(separator: ", ")) (added later) will be emptied."
+            guard try Output.confirm("Reset \(c.name) to its clean state? Everything inside the VM is lost.\(extra)", yes: yes, json: globals.json) else { return }
             let notes = try Snapshots(b).restore("clean", cfg: c, drives: DriveScanner.scan())
-            print("\(c.name) reset to clean")
-            notes.forEach { print("note: \($0)") }
+            Output.done(globals.json, "\(c.name) reset to clean", notes: notes)
         }
     }
 }
@@ -458,12 +484,15 @@ struct IPSWCmd: AsyncParsableCommand {
     struct Fetch: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Download the latest installer (resumable) to the slowest pooled drive with room.")
         @Option(help: "Drive to download to.") var drive: String?
+        @OptionGroup var opts: JSONOption
         @MainActor func run() async throws {
-            try await handle {
+            try await handle(json: opts.json) {
                 let r = try await IPSW.latest()
                 let pool = StoragePool.load()
                 let drives = DriveScanner.scan(bench: pool.bench)
-                if let c = IPSW.cached(drives: drives).first(where: { $0.build == r.build }) { print("already cached: \(c.url.path)"); return }
+                if let c = IPSW.cached(drives: drives).first(where: { $0.build == r.build }) {
+                    Output.done(opts.json, "already cached: \(c.url.path)", details: ["path": c.url.path, "build": r.build]); return
+                }
                 let target: Drive
                 if let s = drive {
                     guard let d = StoragePool.match(s, in: drives) else { throw VMacError(.notFound, "no mounted drive '\(s)'") }
@@ -481,30 +510,29 @@ struct IPSWCmd: AsyncParsableCommand {
                     }
                     target = d
                 }
-                print("downloading macOS \(r.version) (\(r.build)) to \(target.name)…")
+                if !opts.json { print("downloading macOS \(r.version) (\(r.build)) to \(target.name)…") }
                 let u = try IPSW.download(r, to: target)
-                print("saved \(u.path)")
+                Output.done(opts.json, "saved \(u.path)", details: ["path": u.path, "build": r.build])
             }
         }
     }
 
     struct Prune: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Delete cached installers (and partial downloads).")
-        @Flag(name: .long) var yes = false
+        @Flag(name: .long, help: "Don't ask for confirmation.") var yes = false
+        @OptionGroup var opts: JSONOption
         func run() throws {
-            try runSync {
+            try runSync(json: opts.json) {
                 let drives = DriveScanner.scan()
                 let files = IPSW.cached(drives: drives).map(\.url) + drives.flatMap { d -> [URL] in
                     let dir = Paths.ipswCache(on: d)
                     return ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "part" }
                 }
-                guard !files.isEmpty else { print("nothing to prune"); return }
-                if !yes {
-                    print("Delete \(files.count) installer file(s)?\n" + files.map { "  \($0.path)" }.joined(separator: "\n") + "\n[y/N] ", terminator: "")
-                    guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
-                }
+                guard !files.isEmpty else { Output.done(opts.json, "nothing to prune"); return }
+                guard try Output.confirm("Delete \(files.count) installer file(s)?\n" + files.map { "  \($0.path)" }.joined(separator: "\n"),
+                                         yes: yes, json: opts.json) else { return }
                 files.forEach { try? FileManager.default.removeItem(at: $0) }
-                print("deleted \(files.count) file(s)")
+                Output.done(opts.json, "deleted \(files.count) file(s)")
             }
         }
     }
@@ -514,7 +542,7 @@ struct IPSWCmd: AsyncParsableCommand {
 
 struct Doctor: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Check this Mac, the build and storage for problems.")
-    @OptionGroup var globals: Globals
+    @OptionGroup var globals: JSONOption
 
     struct Check: Encodable { var name: String; var status: String; var detail: String }
 

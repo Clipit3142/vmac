@@ -149,10 +149,8 @@ struct DiskCmd: AsyncParsableCommand {
                 let label = c.storage.guestLabels[i - 1]
                 let drives = DriveScanner.scan()
                 let url = try? b.resolve(spec, drives: drives)
-                if !yes {
-                    print("Delete \(disk) (\"\(label)\", \(spec.size)\(url.map { ", \(DiskMover.allocated($0)) used" } ?? "")) of \(c.name)? Its contents and snapshots are lost. [y/N] ", terminator: "")
-                    guard readLine()?.lowercased().hasPrefix("y") == true else { print("cancelled"); return }
-                }
+                guard try Output.confirm("Delete \(disk) (\"\(label)\", \(spec.size)\(url.map { ", \(DiskMover.allocated($0)) used" } ?? "")) of \(c.name)? Its contents and snapshots are lost.",
+                                         yes: yes, json: globals.json) else { return }
                 c.storage.data.remove(at: i - 1)
                 try c.save(to: b.root)
                 try? GuestTasks.add(GuestTasks(disks: true), to: b)   // tidies its ~/Storage link in the guest

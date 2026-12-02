@@ -213,6 +213,16 @@ import Testing
         #expect(try d.resolve("vm2", environment: [:]).root.lastPathComponent == "vm2")
     }
 
+    @Test func missingPathIsNotANameSearch() throws {
+        let root = try tempTree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let d = Discovery(cwd: root, environment: [:])
+        // "a/vm2" doesn't exist; it must not fall back to finding the VM named vm2 elsewhere.
+        #expect(throws: VMacError.self) { try d.resolve("a/vm2", environment: [:]) }
+        #expect(throws: VMacError.self) { try d.resolve(root.appendingPathComponent("nope").path, environment: [:]) }
+        #expect(try d.resolve("b/c/vm2", environment: [:]).root.lastPathComponent == "vm2")
+    }
+
     @Test func strictScopeBlocksPathsOutside() throws {
         let root = try tempTree()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -319,6 +319,28 @@ vmac ipsw list|fetch|path|prune   vmac logs [--host|--console] [-f]   vmac docto
 vmac completion zsh|bash|fish
 ```
 
+### As built (P11)
+
+The full reference is generated from the CLI's help: [docs/CLI.md](docs/CLI.md) (`scripts/cli-reference.py`).
+
+- **`--json` everywhere.** Commands that act on a VM take `--vm` and `--json`; the others (`create`, `clone`,
+  `list`, `doctor`, `storage`, `ipsw`, `llm`, `completion`) take only `--json`. Changes print
+  `{message, warnings?, notes?, details?}`; logs print an array, or JSON Lines with `--follow`; errors print
+  `{"error": {code, message, hint}}` with the exit code. A command that asks for confirmation fails with a
+  usage error under `--json` unless `--yes` is passed.
+- **Exit codes** as above, plus 7 storage, 8 locked (input mode `user`), 11 I/O, and 64 for a mistyped
+  command line (from the argument parser, always text). `vmac exec` passes the guest command's code through.
+- **`config set`** rejects unknown keys; `key=null` clears an optional setting or resets it to the default.
+- **`vmac completion zsh|bash|fish`.**
+- **Discovery hardening.** A selector spelled like a path never falls back to a name search. The search below
+  cwd skips automount, network and device mounts (opening `/home` wakes the automounter), visits at most
+  20,000 folders, and gives up after 5 s: a cloud-synced folder (iCloud Desktop & Documents) can block
+  `open()` for minutes, so the walk runs on its own thread. A registered VM of that name at or below cwd is
+  used without walking.
+- **Dropped from the spec above:** `-q/-v` (output is already terse; `--json` covers scripts),
+  `status --watch` (`vmac ui` and `logs -f` cover it), `vmac open` (`vmac exec --gui -- open …` does it),
+  `vmac fullscreen on|off` (`vmac view --fullscreen` / `vmac hide`, ⌃⌥⌘F).
+
 **Resolving the VM (forward only, D5):** `--vm <path>` (must be at or below cwd for agent sessions, see §8) →
 `$VMAC_VM` → cwd is a VM folder → exactly one VM folder found *below* cwd (bounded depth 6, skips `.git`,
 `node_modules`, `Library`, hidden folders except `.vmac`) → otherwise error listing the candidates found
@@ -718,7 +740,7 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` (built; QA pending) |
 | P9 ✅ | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | clone boots renamed; boot disk grown 64→80G with recovery intact; data disk formatted, grown, reformatted after restoring an older snapshot; shares change live |
 | P10 ✅ | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works (host address and alias refused, `block internet` + `allow example.com` only reaches example.com; default for new VMs) |
-| P11 | Docs, `--json` everywhere, polish | — |
+| P11 ✅ | Docs, `--json` everywhere, polish | every command takes `--json` (errors as `{"error": …}` with exit codes; confirmations need `--yes`); generated reference in docs/CLI.md; `vmac completion` |
 
 P1 and the non-VM parts of P3–P6 can be built and unit-tested now. Anything that boots a VM waits for disk
 space.

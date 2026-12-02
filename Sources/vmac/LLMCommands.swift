@@ -33,9 +33,10 @@ struct LLMCmd: ParsableCommand {
         @OptionGroup var parts: Parts
         @Flag(name: .long, help: "Install the skill for all projects (~/.claude/skills/vmac).") var global = false
         @Option(name: .long, help: "Project folder (default: current folder).") var dir: String?
+        @OptionGroup var opts: JSONOption
 
         func run() throws {
-            try runSync {
+            try runSync(json: opts.json) {
                 let root = LLMFiles.root(dir)
                 let files = LLMFiles(root: root)
                 let all = parts.none
@@ -66,10 +67,10 @@ struct LLMCmd: ParsableCommand {
                         done.append("pointer \(files.rel(url))")
                     }
                 }
+                let note = !global && (all || parts.mcp) ? ["Claude Code asks once to approve the \"vmac\" server from .mcp.json; restart it if it's already open."] : []
+                if opts.json { Output.json(["wrote": done.map { $0.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression) }, "notes": note]); return }
                 for d in done { print("wrote \(d)") }
-                if !global && (all || parts.mcp) {
-                    print("Claude Code asks once to approve the \"vmac\" server from .mcp.json; restart it if it's already open.")
-                }
+                note.forEach { print($0) }
             }
         }
     }
@@ -79,9 +80,10 @@ struct LLMCmd: ParsableCommand {
         @OptionGroup var parts: Parts
         @Flag(name: .long, help: "Remove the global skill (~/.claude/skills/vmac).") var global = false
         @Option(name: .long, help: "Project folder (default: current folder).") var dir: String?
+        @OptionGroup var opts: JSONOption
 
         func run() throws {
-            try runSync {
+            try runSync(json: opts.json) {
                 let files = LLMFiles(root: LLMFiles.root(dir))
                 let all = parts.none
                 var done: [String] = []
@@ -94,6 +96,7 @@ struct LLMCmd: ParsableCommand {
                         if try files.removePointer(from: url) { done.append("pointer in \(files.rel(url))") }
                     }
                 }
+                if opts.json { Output.json(["removed": done]); return }
                 print(done.isEmpty ? "nothing to remove" : done.map { "removed \($0)" }.joined(separator: "\n"))
             }
         }
@@ -101,7 +104,10 @@ struct LLMCmd: ParsableCommand {
 
     struct Prompt: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Print the agent guide (the skill text), e.g. to paste into another agent's instructions.")
-        func run() throws { print(LLMGuide.skillBody) }
+        @OptionGroup var opts: JSONOption
+        func run() throws {
+            if opts.json { Output.json(["prompt": LLMGuide.skillBody]) } else { print(LLMGuide.skillBody) }
+        }
     }
 }
 

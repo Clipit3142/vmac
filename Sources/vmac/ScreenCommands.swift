@@ -8,7 +8,7 @@ import VMacCore
 func runningClient(_ globals: Globals) throws -> (ControlClient, VMBundle) {
     let b = try globals.bundle()
     guard b.runningPID != nil else {
-        throw VMacError(.wrongState, "\((try? b.loadConfig().name) ?? "the VM") isn't running", hint: "vmac start")
+        throw VMacError(.wrongState, "\((try? b.loadConfig().name) ?? "the VM") isn't running", hint: "vmac start --vm \(b.root.path)")
     }
     return (ControlClient(bundle: b), b)
 }
@@ -199,8 +199,8 @@ struct InputCmd: AsyncParsableCommand {
 
     struct Click: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Click at x y.")
-        @Argument var x: Double
-        @Argument var y: Double
+        @Argument(help: "Horizontal position (screenshot pixels unless --space says otherwise).") var x: Double
+        @Argument(help: "Vertical position.") var y: Double
         @Flag(name: .long, help: "Right click.") var right = false
         @Flag(name: .long, help: "Middle click.") var middle = false
         @Flag(name: .long, help: "Double click.") var double = false
@@ -219,8 +219,8 @@ struct InputCmd: AsyncParsableCommand {
 
     struct Move: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Move the pointer to x y.")
-        @Argument var x: Double
-        @Argument var y: Double
+        @Argument(help: "Horizontal position (screenshot pixels unless --space says otherwise).") var x: Double
+        @Argument(help: "Vertical position.") var y: Double
         @OptionGroup var opts: InputOptions
         func run() async throws {
             try await handle(json: opts.globals.json) {
@@ -231,8 +231,8 @@ struct InputCmd: AsyncParsableCommand {
 
     struct Down: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Press a mouse button at x y (and keep it held).")
-        @Argument var x: Double
-        @Argument var y: Double
+        @Argument(help: "Horizontal position (screenshot pixels unless --space says otherwise).") var x: Double
+        @Argument(help: "Vertical position.") var y: Double
         @Flag(name: .long, help: "Right button.") var right = false
         @OptionGroup var opts: InputOptions
         func run() async throws {
@@ -244,8 +244,8 @@ struct InputCmd: AsyncParsableCommand {
 
     struct Up: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Release a mouse button at x y.")
-        @Argument var x: Double
-        @Argument var y: Double
+        @Argument(help: "Horizontal position (screenshot pixels unless --space says otherwise).") var x: Double
+        @Argument(help: "Vertical position.") var y: Double
         @Flag(name: .long, help: "Right button.") var right = false
         @OptionGroup var opts: InputOptions
         func run() async throws {
@@ -257,10 +257,10 @@ struct InputCmd: AsyncParsableCommand {
 
     struct Drag: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Drag from x1 y1 to x2 y2 with the left button.")
-        @Argument var x1: Double
-        @Argument var y1: Double
-        @Argument var x2: Double
-        @Argument var y2: Double
+        @Argument(help: "Start x.") var x1: Double
+        @Argument(help: "Start y.") var y1: Double
+        @Argument(help: "End x.") var x2: Double
+        @Argument(help: "End y.") var y2: Double
         @OptionGroup var opts: InputOptions
         func run() async throws {
             try await handle(json: opts.globals.json) {
@@ -290,7 +290,7 @@ struct InputCmd: AsyncParsableCommand {
             commandName: "type",
             abstract: "Type text into the focused app (- reads it from stdin).",
             discussion: "Characters the guest keyboard layout can't produce (emoji, other scripts) are pasted via the guest clipboard.")
-        @Argument var text: String
+        @Argument(help: "Text to type (characters the keyboard can't produce are pasted).") var text: String
         @Option(name: .long, help: "Pause between keystrokes in ms (default 15).") var delay: Int?
         @OptionGroup var opts: InputOptions
         func run() async throws {
@@ -360,7 +360,7 @@ struct ClipboardCmd: ParsableCommand {
 
     struct Set: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Set the guest clipboard (- reads stdin).")
-        @Argument var text: String
+        @Argument(help: "Text to put on the guest clipboard.") var text: String
         @OptionGroup var globals: Globals
         func run() throws {
             try runSync(json: globals.json) {
@@ -377,8 +377,8 @@ struct Cp: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Copy a file into or out of the VM (prefix guest paths with vm:).",
         discussion: "Examples: vmac cp notes.txt vm:Desktop/notes.txt   vmac cp vm:/tmp/out.log .")
-    @Argument var source: String
-    @Argument var destination: String
+    @Argument(help: "What to copy: a host path, or vm:PATH for a guest path.") var source: String
+    @Argument(help: "Where to: vm:PATH (relative paths start in the guest home) or a host path.") var destination: String
     @OptionGroup var globals: Globals
 
     func run() throws {
