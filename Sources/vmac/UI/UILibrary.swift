@@ -23,7 +23,15 @@ final class VMLibrary {
     }
     var host = HostInfo.current()
     var drives: [Drive] = []
+    /// What a VM's automatic drive order is: the storage pool, fastest first.
+    var poolOrder: [Drive] = []
     var hostLoad = HostLoad.current()
+
+    func refreshDrives() {
+        let pool = StoragePool.load()
+        drives = DriveScanner.scan(bench: pool.bench).sorted { $0.score > $1.score }
+        poolOrder = pool.ranked(for: StorageSpec(), drives: drives)
+    }
 
     private var timer: Timer?
     private var ticks = 0
@@ -49,7 +57,7 @@ final class VMLibrary {
             else { next.append(VMItem(bundle: VMBundle(root: URL(fileURLWithPath: p)), library: self)) }
         }
         items = next.sorted { $0.draft.name.localizedCaseInsensitiveCompare($1.draft.name) == .orderedAscending }
-        drives = DriveScanner.scan(bench: StoragePool.load().bench).sorted { $0.score > $1.score }
+        refreshDrives()
         host = HostInfo.current()
         hostLoad = HostLoad.current()
         items.forEach { $0.poll() }
@@ -81,7 +89,7 @@ final class VMLibrary {
             refresh()
         }
         if ticks % 5 == 0 {
-            drives = DriveScanner.scan(bench: StoragePool.load().bench).sorted { $0.score > $1.score }
+            refreshDrives()
             hostLoad = HostLoad.current()
         }
         if ticks % 15 == 0 { refresh() }

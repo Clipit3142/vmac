@@ -268,6 +268,11 @@ struct StorageTab: View {
                     Text("Uncached").tag(DiskCachingMode.uncached)
                 } label: { SettingLabel("Caching", key: "storage.caching", vm: vm) }
             }
+            Section {
+                DriveRankList(refs: $vm.draft.storage.drives, drives: library.drives, automatic: library.poolOrder)
+            } header: {
+                SettingLabel("Drive priority", key: "storage.drives", vm: vm)
+            }
             Section("Snapshots") {
                 if vm.snapshots.isEmpty { Text("No snapshots").foregroundStyle(.secondary) }
                 ForEach(vm.snapshots, id: \.self) { s in

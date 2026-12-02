@@ -59,6 +59,7 @@ enum CreateFrom {
         if c.sudoNopasswd { unsupported.append("--sudo-nopasswd") }
         if !c.dataDisks.isEmpty { unsupported.append("--data (add disks later with `vmac disk add`)") }
         if c.keepIpsw { unsupported.append("--keep-ipsw") }
+        if c.driveOrder != nil { unsupported.append("--drive-order (sort the new VM's drives with `vmac disk drives sort`)") }
         if c.noWarmSnapshot { unsupported.append("--no-warm-snapshot") }
         if c.noAutomationDefaults { unsupported.append("--no-automation-defaults") }
         let driveList = c.drives?.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } ?? []

@@ -23,6 +23,7 @@ struct NewVMSheet: View {
     @State private var preview: CLI.Result?
     @State private var previewing = false
     @State private var startError: String?
+    @State private var driveRefs: [DriveRef] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -78,7 +79,7 @@ struct NewVMSheet: View {
                         Button("Choose…") { chooseFolder() }
                     }
                 }
-                Text("The VM is a folder named after it, holding its settings and password. Disks go on the fastest drive in the storage pool.")
+                Text("The VM is a folder named after it, holding its settings and password. Hardware lets you choose and rank the drives its disks go on.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -118,7 +119,10 @@ struct NewVMSheet: View {
                         Text("\(Int(diskGiB))G").monospacedDigit().frame(width: 70, alignment: .trailing)
                     }
                 }
-                CapNote(text: "Sparse: it only uses space as the guest writes (a fresh macOS takes about 30G). If it doesn't fit the fastest drive, the rest becomes a data disk on the next one.")
+                CapNote(text: "Sparse: it only uses space as the guest writes (a fresh macOS takes about 30G). If it doesn't fit the first drive below, the rest becomes a data disk on the next one.")
+            }
+            Section("Drives") {
+                DriveRankList(refs: $driveRefs, drives: library.drives, automatic: library.poolOrder)
             }
             Section("Display") {
                 Picker("Resolution", selection: $displayID) {
@@ -234,6 +238,7 @@ struct NewVMSheet: View {
         o.disk = .gib(UInt64(diskGiB))
         if let p = DisplayPreset.all.first(where: { $0.id == displayID }) { o.display = "\(p.width)x\(p.height)@\(p.ppi)" } else { o.display = nil }
         if !useRegion { o.locale = nil; o.timezone = nil; o.languages = nil; o.units = nil }
+        o.drives = driveRefs.isEmpty ? nil : driveRefs.map { $0.uuid ?? $0.name }
     }
 
     func runPreview() {

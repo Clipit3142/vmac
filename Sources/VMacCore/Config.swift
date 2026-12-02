@@ -146,16 +146,21 @@ public struct StorageSpec: Codable, Sendable, Equatable {
     public var data: [DiskSpec] = []
     public var sync: DiskSyncMode = .full
     public var caching: DiskCachingMode = .auto
+    /// Drives for new disks (create overflow, `disk add`), highest priority first; empty = the storage pool,
+    /// fastest first. Any mounted drive may be listed; drives that aren't connected are skipped.
+    public var drives: [DriveRef] = []
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case boot, data, sync, caching }
+    enum CodingKeys: String, CodingKey { case boot, data, sync, caching, drives }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         boot = try c.decodeIfPresent(DiskSpec.self, forKey: .boot) ?? .init(size: .gib(64))
         data = try c.decodeIfPresent([DiskSpec].self, forKey: .data) ?? []
         sync = try c.decodeIfPresent(DiskSyncMode.self, forKey: .sync) ?? .full
         caching = try c.decodeIfPresent(DiskCachingMode.self, forKey: .caching) ?? .auto
+        drives = try c.decodeIfPresent([DriveRef].self, forKey: .drives) ?? []
     }
+
 
     public var totalSize: ByteSize { data.reduce(boot.size) { $0 + $1.size } }
 }

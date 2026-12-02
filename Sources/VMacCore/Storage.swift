@@ -304,12 +304,12 @@ public enum Placer {
             data.append(.init(role: "data", drive: d, size: spec.size, label: spec.label))
         }
 
-        // Boot disk: fastest drive that fits the whole request; otherwise fastest that fits the minimum,
-        // and the rest overflows onto the next drives as data disks.
+        // Boot disk: the first drive (in priority order) that fits the whole request; otherwise the first that
+        // fits the minimum, and the rest overflows onto the next drives as data disks.
         let free = { (d: Drive) in remaining[d.volumeUUID] ?? .init(bytes: 0) }
         if let d = diskDrives.first(where: { free($0) >= requested }) {
             if d.volumeUUID != diskDrives[0].volumeUUID {
-                warnings.append("boot disk goes on \(d.name), not the faster \(diskDrives[0].name), which has only \(free(diskDrives[0])) usable")
+                warnings.append("boot disk goes on \(d.name), not \(diskDrives[0].name) (first in the drive order), which has only \(free(diskDrives[0])) usable")
             }
             remaining[d.volumeUUID] = free(d) - requested
             return Placement(boot: .init(role: "boot", drive: d, size: requested, label: nil), data: data, ipsw: ipswItem, warnings: warnings)
@@ -345,7 +345,7 @@ public enum Placer {
                                 hint: "ask for less, add drives with `vmac storage add`, or add --override disk")
             }
         }
-        warnings.append("\(requested) didn't fit on \(bootDrive.name): boot disk is \(bootSize), the rest is \(data.count) data disk(s) on slower drives")
+        warnings.append("\(requested) didn't fit on \(bootDrive.name): boot disk is \(bootSize), the rest is \(data.count) data disk(s) on the next drives in order")
         return Placement(boot: .init(role: "boot", drive: bootDrive, size: bootSize, label: nil), data: data, ipsw: ipswItem, warnings: warnings)
     }
 
@@ -365,5 +365,147 @@ public enum Placer {
     public static func spaceHint(_ drives: [Drive]) -> String {
         let s = drives.map { "\($0.name): \($0.usable) usable" }.joined(separator: ", ")
         return "\(s.isEmpty ? "no drives selected" : s); free space or connect a drive and run `vmac storage add`"
+    }
+}
+
+// MARK: per-VM drive ranking
+
+/// A drive a VM may put its disks on (`storage.drives`, best first). Matched by volume UUID, so a renamed
+/// drive still counts; by name when the UUID is unknown (hand-written `"drives": ["ed256gb"]`).
+public struct DriveRef: Codable, Sendable, Equatable, Hashable {
+    public var name: String
+    public var uuid: String?
+
+    public init(name: String, uuid: String?) { self.name = name; self.uuid = uuid }
+    public init(_ d: Drive) { self.init(name: d.name, uuid: d.volumeUUID) }
+
+    enum CodingKeys: String, CodingKey { case name, uuid }
+    public init(from decoder: Decoder) throws {
+        if let s = try? decoder.singleValueContainer().decode(String.self) {
+            self.init(name: s, uuid: nil)
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(name: try c.decode(String.self, forKey: .name), uuid: try c.decodeIfPresent(String.self, forKey: .uuid))
+    }
+
+    /// The mounted drive this refers to, if it's connected.
+    public func resolve(in drives: [Drive]) -> Drive? {
+        if let u = uuid, let d = drives.first(where: { $0.volumeUUID == u }) { return d }
+        return StoragePool.match(uuid ?? name, in: drives) ?? StoragePool.match(name, in: drives)
+    }
+
+    public func refers(to d: Drive) -> Bool { uuid.map { $0 == d.volumeUUID } ?? (StoragePool.match(name, in: [d]) != nil) }
+}
+
+/// Ways to order drives. The order is a one-off: sorting writes the list, which can then be rearranged.
+public enum DriveSort: String, CaseIterable, Codable, Sendable {
+    case speed, free, capacity, name
+
+    public var title: String {
+        switch self { case .speed: "Speed"; case .free: "Free space"; case .capacity: "Capacity"; case .name: "Name" }
+    }
+
+    public func sorted(_ drives: [Drive]) -> [Drive] {
+        drives.sorted { a, b in
+            switch self {
+            case .speed: if a.score != b.score { return a.score > b.score }
+            case .free: if a.usable != b.usable { return a.usable > b.usable }
+            case .capacity: if a.total != b.total { return a.total > b.total }
+            case .name: break
+            }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    public static func parse(_ s: String) throws -> DriveSort {
+        switch s.lowercased() {
+        case "speed", "fast", "fastest": return .speed
+        case "free", "space", "free-space", "available": return .free
+        case "capacity", "size", "total": return .capacity
+        case "name", "alpha", "alphabetical": return .name
+        default: throw VMacError(.usage, "'\(s)' isn't a sort order; use speed, free, capacity or name")
+        }
+    }
+}
+
+extension StoragePool {
+    /// The drives a VM puts new disks on, highest priority first: its own `storage.drives` when set (missing
+    /// drives skipped), otherwise every pooled drive, fastest first. When the first is full the next is used.
+    public func ranked(for storage: StorageSpec, drives: [Drive]) -> [Drive] {
+        if storage.drives.isEmpty { return (try? candidates(from: drives)) ?? [] }
+        var seen = Set<String>()
+        return storage.drives.compactMap { $0.resolve(in: drives) }.filter { seen.insert($0.volumeUUID).inserted }
+    }
+
+    /// The list `ranked(for:)` would use, as references (to turn "automatic" into an editable list).
+    public func rankedRefs(for storage: StorageSpec, drives: [Drive]) -> [DriveRef] {
+        storage.drives.isEmpty ? ranked(for: storage, drives: drives).map(DriveRef.init) : storage.drives
+    }
+}
+
+extension Drive {
+    /// Measured speed (`vmac storage bench`), or a guess from the bus.
+    public var speedLabel: String {
+        if let b = bench { return "\(Int(b.seqReadMBps)) MB/s read, \(Int(b.seqWriteMBps)) write" }
+        switch score {
+        case 1000...: return "fastest (estimate)"
+        case 800...: return "fast (estimate)"
+        case 400...: return "medium (estimate)"
+        default: return "slow (estimate)"
+        }
+    }
+
+    /// Why this drive can't hold VM disks, or nil if it can.
+    public func diskProblem(overrides: Overrides = .init()) -> String? {
+        switch eligibility(overrides: overrides) {
+        case .vmDisks: nil
+        case .cacheOnly(let why), .excluded(let why): why
+        }
+    }
+}
+
+/// One drive as `vmac disk drives` and the settings window show it.
+public struct DriveInfo: Codable, Sendable, Equatable {
+    public var rank: Int?            // 1 = highest priority; nil = not used by this VM
+    public var name: String
+    public var uuid: String?
+    public var connected: Bool
+    public var kind: String?
+    public var fileSystem: String?
+    public var capacity: String?
+    public var free: String?
+    public var usable: String?
+    public var speed: String?
+    public var speedScore: Int?
+    public var measured: Bool
+    public var problem: String?      // can't hold VM disks: why
+
+    public init(rank: Int?, ref: DriveRef, drive: Drive?) {
+        self.rank = rank
+        name = drive?.name ?? ref.name
+        uuid = drive?.volumeUUID ?? ref.uuid
+        connected = drive != nil
+        kind = drive?.kindLabel
+        fileSystem = drive?.fileSystem
+        capacity = drive.map { $0.total.description }
+        free = drive.map { $0.available.description }
+        usable = drive.map { $0.usable.description }
+        speed = drive?.speedLabel
+        speedScore = drive?.score
+        measured = drive?.bench != nil
+        problem = drive == nil ? "not connected" : drive!.diskProblem()
+    }
+
+    /// The VM's ranked drives (including disconnected ones), then, with `all`, every other mounted drive.
+    public static func list(_ storage: StorageSpec, pool: StoragePool, drives: [Drive], all: Bool) -> [DriveInfo] {
+        let refs = pool.rankedRefs(for: storage, drives: drives)
+        var out = refs.enumerated().map { i, r in DriveInfo(rank: i + 1, ref: r, drive: r.resolve(in: drives)) }
+        if all {
+            let used = Set(out.compactMap(\.uuid))
+            out += DriveSort.speed.sorted(drives).filter { !used.contains($0.volumeUUID) }
+                .map { DriveInfo(rank: nil, ref: DriveRef($0), drive: $0) }
+        }
+        return out
     }
 }

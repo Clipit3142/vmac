@@ -176,6 +176,52 @@ import Testing
         #expect(p.boot.drive.name == "ssd")
     }
 
+    @Test func drivesSortBySpeedFreeCapacityName() throws {
+        let a = drive("Alpha", internal: false, free: 300, total: 400, score: 300)
+        let b = drive("beta", internal: false, free: 100, total: 2000, score: 900)
+        let c = drive("Gamma", internal: true, free: 200, total: 500)
+        #expect(DriveSort.speed.sorted([a, b, c]).map(\.name) == ["Gamma", "beta", "Alpha"])
+        #expect(DriveSort.free.sorted([a, b, c]).map(\.name) == ["Alpha", "Gamma", "beta"])
+        #expect(DriveSort.capacity.sorted([a, b, c]).map(\.name) == ["beta", "Gamma", "Alpha"])
+        #expect(DriveSort.name.sorted([c, b, a]).map(\.name) == ["Alpha", "beta", "Gamma"])
+        #expect(try DriveSort.parse("size") == .capacity)
+        #expect(throws: VMacError.self) { try DriveSort.parse("color") }
+    }
+
+    @Test func vmDriveListRanksAndSkipsMissing() throws {
+        let fast = drive("fast", internal: true, free: 300)
+        let usb = drive("usb", internal: false, free: 300)
+        var s = StorageSpec()
+        #expect(StoragePool().ranked(for: s, drives: [usb, fast]).map(\.name) == ["fast", "usb"])   // automatic
+        s.drives = [DriveRef(name: "gone", uuid: "UUID-gone"), DriveRef(usb), DriveRef(name: "fast", uuid: nil), DriveRef(usb)]
+        #expect(StoragePool().ranked(for: s, drives: [fast, usb]).map(\.name) == ["usb", "fast"])
+        // Hand-written names decode as well as objects.
+        let decoded = try JSONDecoder().decode(StorageSpec.self, from: Data(#"{"drives": ["usb", {"name": "fast", "uuid": "UUID-fast"}]}"#.utf8))
+        #expect(decoded.drives == [DriveRef(name: "usb", uuid: nil), DriveRef(name: "fast", uuid: "UUID-fast")])
+        // A renamed drive still matches by UUID.
+        var renamed = usb; renamed.name = "renamed"
+        #expect(DriveRef(usb).resolve(in: [renamed])?.name == "renamed")
+    }
+
+    @Test func placementFollowsTheDriveOrder() throws {
+        let fast = drive("fast", internal: true, free: 300)
+        let usb = drive("usb", internal: false, free: 120, total: 200)
+        let big = drive("big", internal: false, free: 1000, total: 2000)
+        // User order: usb first. 64G fits on usb, so the boot disk goes there even though "fast" is faster.
+        var p = try Placer.plan(requested: .gib(64), explicitData: [], ipswNeeded: nil,
+                                candidates: [usb, fast, big], allDrives: [usb, fast, big], overrides: .init())
+        #expect(p.boot.drive.name == "usb")
+        // 200G doesn't fit anywhere but big... the first drive with room for all of it wins.
+        p = try Placer.plan(requested: .gib(200), explicitData: [], ipswNeeded: nil,
+                            candidates: [usb, fast, big], allDrives: [usb, fast, big], overrides: .init())
+        #expect(p.boot.drive.name == "fast")
+        // 1200G fits nowhere: boot fills the first drive, the rest overflows onto the next ones in order.
+        p = try Placer.plan(requested: .gib(1200), explicitData: [], ipswNeeded: nil,
+                            candidates: [usb, fast, big], allDrives: [usb, fast, big], overrides: .init())
+        #expect(p.boot.drive.name == "usb")
+        #expect(p.data.map(\.drive.name) == ["fast", "big"])
+    }
+
     @Test func benchmarkOverridesBusGuess() {
         let usb = drive("usb", internal: false, free: 100, score: 2000)
         #expect(usb.score > drive("plain", internal: false, free: 100).score)

@@ -23,7 +23,8 @@ struct Create: AsyncParsableCommand {
     @Option(help: "Memory, e.g. 4G (capped at host RAM − 2G).") var memory: ByteSize?
     @Option(help: "Total disk size, e.g. 64G (default). Overflow beyond the fastest drive becomes data volumes.") var disk: ByteSize?
     @Option(name: .customLong("data"), help: "Extra data disk SIZE[@DRIVE], repeatable.") var dataDisks: [String] = []
-    @Option(help: "Restrict to these drives (names or UUIDs, comma-separated).") var drives: String?
+    @Option(help: "Drives for the disks, highest priority first (names, UUIDs or 'internal', comma-separated; any mounted APFS drive). The boot disk goes on the first with room, overflow on the next. Saved as the VM's drive list (`vmac disk drives`).") var drives: String?
+    @Option(name: .long, help: "Sort the drives (from --drives, or the storage pool) first: speed, free, capacity or name.") var driveOrder: String?
     @Option(help: "Display WIDTHxHEIGHT[@PPI] or 'native'.") var display: Resolution?
     @Option(help: "macOS installer: 'latest', a cached build, or a path to an .ipsw.") var macos = "latest"
 
@@ -80,6 +81,7 @@ struct Create: AsyncParsableCommand {
             req.disk = disk ?? .gib(64)
             req.data = try dataDisks.map(Self.parseData)
             req.drives = drives?.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+            req.driveOrder = try driveOrder.map(DriveSort.parse)
             req.display = display
             req.password = password ?? ProcessInfo.processInfo.environment[CreateOptions.passwordEnv].flatMap { $0.isEmpty ? nil : $0 }
             req.fullName = fullName

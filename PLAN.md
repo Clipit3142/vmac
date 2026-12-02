@@ -217,6 +217,21 @@ sparse files or clones, so they can only hold the **IPSW cache**, never VM disks
 - `vmac disk grow <disk> <size>` grows an image and the guest container (APFS resize via agent).
   Shrinking is unsupported.
 
+### Per-VM drive priority (after P11)
+- `storage.drives` in vmac.json: the VM's drives, highest priority first, stored as `{name, uuid}` (a plain
+  name string also works when written by hand). Empty = automatic: the storage pool, fastest first. Any mounted
+  drive that can hold VM disks may be listed; disconnected ones are skipped and shown as such.
+- Placement walks the list: the boot disk goes on the first drive with room for all of it, else the first that
+  fits the minimum and the rest overflows onto the next drives in order; `disk add` takes the first with room.
+  A disk image can't move or span drives while the VM runs, so "the next drive" applies to new disks; existing
+  ones move with `disk move`.
+- `create --drives A,B` saves its order; `--drive-order speed|free|capacity|name` sorts first. `vmac disk drives`
+  shows the list (`--all` adds unused drives) and edits it: `set`, `add [--at N]`, `remove`, `move --to N`,
+  `sort`, `auto`. Sorting writes the order once; it is not a live rule.
+- Settings window: a ranked drive list (Storage tab; Hardware step of New VM) with drag and drop, arrow buttons
+  (and VoiceOver actions), sort buttons, and per drive its kind, file system, speed (measured or estimated),
+  capacity, usable space and a usage bar.
+
 ### As built (P9)
 - **Guest steps** (`.vmac/guest-tasks.json`): format new data disks, grow containers, re-apply setup (host
   name) after a clone. The host process runs them over SSH (as root, idempotent script) once the guest

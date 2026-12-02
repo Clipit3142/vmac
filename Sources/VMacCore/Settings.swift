@@ -41,6 +41,7 @@ public enum ConfigRules {
         if key.hasPrefix("region.") || key == "region" || key.hasPrefix("guest.") || key == "performance.leanGuest" { return .guestSetup }
         if ["performance.stopAction", "performance.stateDrive", "performance.warmSnapshot", "performance.profile", "name"].contains(key) { return .now }
         if isLiveNetwork(key) { return .now }
+        if key == "storage.drives" || key.hasPrefix("storage.drives.") { return .now }   // read when a disk is placed
         return .nextStart
     }
 

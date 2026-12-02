@@ -64,7 +64,17 @@ vmac disk remove data-1             # deletes the image and its snapshots
 vmac share add ~/src --rw           # the guest sees /Volumes/My Shared Files/src (read-only without --rw)
 vmac share list / vmac share remove src
 vmac start --without-data           # boot with only the boot disk (a data disk's drive is unplugged)
+vmac disk drives --all              # the drives this VM's new disks go on, in priority order, plus the rest
+vmac disk drives set ed256gb internal   # use these drives, in this order
+vmac disk drives sort free          # or speed, capacity, name; then `move T7 --to 1` to adjust
+vmac create big --drives T7,internal --disk 300G   # boot disk on T7 if it fits, overflow on the internal SSD
 ```
+
+- **Drive priority**: each VM has its own ranked list of drives (any mounted APFS drive, not only pooled
+  ones). New disks go on the first drive with room; when it's full, the next one is used. That covers the
+  boot disk and overflow at create, and `disk add`. Existing disks stay put (`disk move` moves them). With
+  no list a VM uses the storage pool, fastest first. In `vmac ui` (Storage tab, and Hardware when creating
+  a VM) drag drives to rank them, or use the arrows and the Speed / Free space / Capacity / Name buttons.
 
 - **Clones** get their own machine ID, MAC address, API token and host name (applied at the first start),
   keep the source's account and password, and get a `clean` snapshot of their own. Disks on the same drive

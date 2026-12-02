@@ -30,6 +30,8 @@ public struct Creator {
         public var keepIPSW = false
         public var overrides = Overrides()
         public var dryRun = false
+        /// Sort the drives (the `drives` list, or the pool) before placing; the result becomes `storage.drives`.
+        public var driveOrder: DriveSort?
 
         public init(name: String, parent: URL) { self.name = name; self.parent = parent }
     }
@@ -131,7 +133,13 @@ public struct Creator {
         check.warnings.forEach { log("warning: \($0)") }
 
         // Where everything goes.
-        let candidates = try pool.candidates(from: drives, selectors: req.drives, overrides: cfg.overrides)
+        // Drives in priority order: the boot disk goes on the first with room, overflow on the next ones.
+        var candidates = try pool.candidates(from: drives, selectors: req.drives, overrides: cfg.overrides)
+        if let order = req.driveOrder { candidates = order.sorted(candidates) }
+        if req.drives?.isEmpty == false || req.driveOrder != nil {
+            cfg.storage.drives = candidates.map(DriveRef.init)
+            log("drive order: \(candidates.map(\.name).joined(separator: " → "))")
+        }
         let placement = try Placer.plan(requested: req.disk, explicitData: req.data,
                                         ipswNeeded: ipswURL == nil ? (remote?.size ?? .gib(26)) : nil,
                                         candidates: candidates, allDrives: drives, overrides: cfg.overrides)

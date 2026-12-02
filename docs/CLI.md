@@ -85,7 +85,7 @@ vmac completion fish > ~/.config/fish/completions/vmac.fish
 - [`vmac logs`](#vmac-logs): Show the VM host process log.
 - [`vmac delete`](#vmac-delete): Delete a VM's disks, snapshots and settings (other files in its folder are kept).
 - [`vmac perf`](#vmac-perf): Performance settings, last measurements, host conditions and suggestions.
-- [`vmac disk`](#vmac-disk): Show, add, grow, remove or move a VM's disks.
+- [`vmac disk`](#vmac-disk): Show, add, grow, remove or move a VM's disks, and rank the drives new disks go on.
 - [`vmac share`](#vmac-share): Share host folders with the guest (read-only unless --rw).
 - [`vmac net`](#vmac-net): Network rules, port forwards and the traffic log (network mode vmac).
 - [`vmac screen`](#vmac-screen): Look at a running VM's screen: screenshots, text (OCR), waiting for changes.
@@ -130,7 +130,8 @@ Examples:
 | `--memory <memory>` | Memory, e.g. 4G (capped at host RAM − 2G). |
 | `--disk <disk>` | Total disk size, e.g. 64G (default). Overflow beyond the fastest drive becomes data volumes. |
 | `--data <data>` | Extra data disk SIZE[@DRIVE], repeatable. |
-| `--drives <drives>` | Restrict to these drives (names or UUIDs, comma-separated). |
+| `--drives <drives>` | Drives for the disks, highest priority first (names, UUIDs or 'internal', comma-separated; any mounted APFS drive). The boot disk goes on the first with room, overflow on the next. Saved as the VM's drive list (`vmac disk drives`). |
+| `--drive-order <drive-order>` | Sort the drives (from --drives, or the storage pool) first: speed, free, capacity or name. |
 | `--display <display>` | Display WIDTHxHEIGHT[@PPI] or 'native'. |
 | `--macos <macos>` | macOS installer: 'latest', a cached build, or a path to an .ipsw. Default: `latest`. |
 | `--password <password>` | Password for 'admin' (default: random, saved in credentials.json). |
@@ -491,13 +492,13 @@ vmac perf profiles [options]
 
 ## `vmac disk`
 
-Show, add, grow, remove or move a VM's disks.
+Show, add, grow, remove or move a VM's disks, and rank the drives new disks go on.
 
 ```
 vmac disk <subcommand>
 ```
 
-Subcommands: [`list`](#vmac-disk-list), [`add`](#vmac-disk-add), [`grow`](#vmac-disk-grow), [`remove`](#vmac-disk-remove), [`move`](#vmac-disk-move).
+Subcommands: [`list`](#vmac-disk-list), [`add`](#vmac-disk-add), [`grow`](#vmac-disk-grow), [`remove`](#vmac-disk-remove), [`move`](#vmac-disk-move), [`drives`](#vmac-disk-drives).
 
 ### `vmac disk list`
 
@@ -530,7 +531,7 @@ as APFS at its next start and links it into the admin's home folder (~/Storage, 
 | Argument | Description |
 |---|---|
 | `<size>` | Size, e.g. 100G. |
-| `--drive <drive>` | Drive: a name from `vmac storage list`, a volume UUID, or 'internal' (default: fastest pooled drive with room). |
+| `--drive <drive>` | Drive: a name from `vmac storage list`, a volume UUID, or 'internal' (default: the first of the VM's drives with room, see `vmac disk drives`). |
 | `--label <label>` | Volume name in the guest (default: VMac Data, VMac Data 2, …). |
 | `--override <override>` | Lift a cap: disk (bigger than the drive's usable space). Repeatable. |
 | `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
@@ -598,6 +599,133 @@ internal SSD is typically several times faster than on a USB drive (`vmac perf` 
 | `--no-verify` | Skip reading the copy back to compare it (faster, less safe). |
 | `--keep-old` | Keep the old image instead of deleting it. |
 | `--force` | Move even if the target has less free space than the vmac reserve afterwards. |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+### `vmac disk drives`
+
+Choose and rank the drives a VM puts new disks on.
+
+```
+vmac disk drives <subcommand>
+```
+
+```text
+New disks go on the first drive in the list with room; when it's full, the next one is used. That covers
+the boot disk and overflow at `vmac create`, and `vmac disk add`. Existing disks stay where they are
+(`vmac disk move` moves them). Any mounted APFS drive can be listed, not only pooled ones; a drive that
+isn't connected is skipped. With no list the VM uses the storage pool, fastest first ("automatic").
+  vmac disk drives                         # the VM's drives in order (--all adds the others)
+  vmac disk drives set ed256gb internal    # use these, in this order
+  vmac disk drives add T7 --at 1           # put T7 first
+  vmac disk drives move internal --to 1
+  vmac disk drives sort free               # by free space (or speed, capacity, name)
+  vmac disk drives auto                    # back to the storage pool, fastest first
+Changes apply to the next disk placed; the VM can be running.
+```
+
+Subcommands: [`show`](#vmac-disk-drives-show), [`set`](#vmac-disk-drives-set), [`add`](#vmac-disk-drives-add), [`remove`](#vmac-disk-drives-remove), [`move`](#vmac-disk-drives-move), [`sort`](#vmac-disk-drives-sort), [`auto`](#vmac-disk-drives-auto).
+
+#### `vmac disk drives show`
+
+Show the VM's drives in priority order.
+
+```
+vmac disk drives show [options]
+```
+
+| Argument | Description |
+|---|---|
+| `--all` | Also list the drives this VM doesn't use. |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+#### `vmac disk drives set`
+
+Use exactly these drives, in this order.
+
+```
+vmac disk drives set <drives>… [options]
+```
+
+| Argument | Description |
+|---|---|
+| `<drives>…` | Drives, highest priority first: names from `vmac storage list`, volume UUIDs, or 'internal'. |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+#### `vmac disk drives add`
+
+Add a drive to the VM's list (last, or at a position).
+
+```
+vmac disk drives add <drive> [options]
+```
+
+| Argument | Description |
+|---|---|
+| `<drive>` | Drive: a name from `vmac storage list`, a volume UUID, or 'internal'. |
+| `--at <at>` | Position, 1 = highest priority (default: last). |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+#### `vmac disk drives remove`
+
+Stop putting new disks on a drive (its existing disks stay).
+
+```
+vmac disk drives remove <drive> [options]
+```
+
+| Argument | Description |
+|---|---|
+| `<drive>` | Drive name, volume UUID, or 'internal'. |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+#### `vmac disk drives move`
+
+Move a drive to another position in the list.
+
+```
+vmac disk drives move <drive> [options]
+```
+
+| Argument | Description |
+|---|---|
+| `<drive>` | Drive name, volume UUID, or 'internal'. |
+| `--to <to>` | New position, 1 = highest priority. |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+#### `vmac disk drives sort`
+
+Sort the VM's drives by speed, free space, capacity or name.
+
+```
+vmac disk drives sort <order> [options]
+```
+
+```text
+Sorting writes the order once; rearrange it afterwards with `move`. Drives that aren't connected go last.
+```
+
+| Argument | Description |
+|---|---|
+| `<order>` | speed (fastest first), free (most free space first), capacity (largest first) or name. |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+#### `vmac disk drives auto`
+
+Forget the list: use the storage pool, fastest first.
+
+```
+vmac disk drives auto [options]
+```
+
+| Argument | Description |
+|---|---|
 | `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
 | `--json` | Machine-readable JSON output. |
 

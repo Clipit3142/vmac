@@ -7,8 +7,8 @@ import VMacCore
 struct DiskCmd: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "disk",
-        abstract: "Show, add, grow, remove or move a VM's disks.",
-        subcommands: [ListDisks.self, Add.self, Grow.self, Remove.self, Move.self], defaultSubcommand: ListDisks.self)
+        abstract: "Show, add, grow, remove or move a VM's disks, and rank the drives new disks go on.",
+        subcommands: [ListDisks.self, Add.self, Grow.self, Remove.self, Move.self, DrivesCmd.self], defaultSubcommand: ListDisks.self)
 
     /// Disk changes need the VM off: not running, and not suspended (a saved session expects the same disks).
     static func requireOff(_ b: VMBundle, _ c: VMConfig) throws {
@@ -67,7 +67,7 @@ struct DiskCmd: AsyncParsableCommand {
               vmac disk add 200G --drive ed256gb --label Builds
             """)
         @Argument(help: "Size, e.g. 100G.") var size: ByteSize
-        @Option(name: .long, help: "Drive: a name from `vmac storage list`, a volume UUID, or 'internal' (default: fastest pooled drive with room).") var drive: String?
+        @Option(name: .long, help: "Drive: a name from `vmac storage list`, a volume UUID, or 'internal' (default: the first of the VM's drives with room, see `vmac disk drives`).") var drive: String?
         @Option(name: .long, help: "Volume name in the guest (default: VMac Data, VMac Data 2, …).") var label: String?
         @Option(name: .long, help: "Lift a cap: disk (bigger than the drive's usable space).") var override: [String] = []
         @OptionGroup var globals: Globals
@@ -88,9 +88,11 @@ struct DiskCmd: AsyncParsableCommand {
                     guard m.eligibility(overrides: c.overrides) == .vmDisks else { throw VMacError(.storage, "\(m.name) can't hold VM disks (needs local, writable APFS)") }
                     target = m
                 } else {
-                    let ok = try pool.candidates(from: drives, overrides: c.overrides).filter { $0.eligibility(overrides: c.overrides) == .vmDisks }
+                    // This VM's drives in priority order: the first with room wins.
+                    let ok = pool.ranked(for: c.storage, drives: drives).filter { $0.eligibility(overrides: c.overrides) == .vmDisks }
                     guard let best = ok.first(where: { $0.usable >= size }) ?? (c.overrides.disk ? ok.first : nil) else {
-                        throw VMacError(.capExceeded, "no pooled drive has \(size) usable", hint: Placer.spaceHint(ok) + "; or add --override disk")
+                        throw VMacError(.capExceeded, "none of this VM's drives has \(size) usable",
+                                        hint: Placer.spaceHint(ok) + "; add a drive with `vmac disk drives add`, or add --override disk")
                     }
                     target = best
                 }
