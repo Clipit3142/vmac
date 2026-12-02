@@ -40,7 +40,10 @@ struct Create: AsyncParsableCommand {
     @Option(help: "light or dark.") var appearance: String?
     @Flag(help: "Skip automation-friendly guest defaults (autocorrect off, no sleep, …).") var noAutomationDefaults = false
 
-    @Option(help: "nat (default) or none.") var network: NetworkMode?
+    @Option(help: "vmac (default: vmac's router, internet but not this Mac or the LAN), nat (Apple's NAT) or none.") var network: NetworkMode?
+    @Option(help: "Network rule (mode vmac): let the guest reach an address, CIDR, name, host or lan. Repeatable.") var allow: [String] = []
+    @Option(help: "Network rule (mode vmac): block an address, CIDR, name or internet. Repeatable.") var block: [String] = []
+    @Option(help: "Port forward (mode vmac): [BIND:]HOSTPORT:GUESTPORT, e.g. 8080:80. Repeatable.") var forward: [String] = []
     @Option(help: "Share a host folder: PATH[:rw] (read-only unless :rw), repeatable.") var share: [String] = []
     @Flag(help: "No audio device.") var noAudio = false
     @Option(help: "Performance profile: agent, balanced (default) or desktop (see `vmac perf profiles`).") var profile: PerfProfile?
@@ -90,7 +93,8 @@ struct Create: AsyncParsableCommand {
             req.region = region
             req.appearance = appearance
             req.automationDefaults = !noAutomationDefaults
-            req.network = network ?? .nat
+            req.network = network ?? .vmac
+            try Self.applyNet(self, to: &req.netRules)
             req.shares = try share.map(Self.parseShare)
             req.audio = noAudio ? false : nil
             req.profile = profile ?? .balanced
@@ -112,6 +116,20 @@ struct Create: AsyncParsableCommand {
                   start it:  vmac start --vm \(bundle.root.path) --window
                 """)
             }
+        }
+    }
+
+    /// --allow / --block / --forward, in the canonical spelling.
+    static func applyNet(_ c: Create, to n: inout NetworkSpec) throws {
+        for a in c.allow { let r = try NetPolicy.normalize(a); n.block.removeAll { $0 == r }; if !n.allow.contains(r) { n.allow.append(r) } }
+        for b in c.block { let r = try NetPolicy.normalize(b); n.allow.removeAll { $0 == r }; if !n.block.contains(r) { n.block.append(r) } }
+        for f in c.forward {
+            let p = try PortForward.parse(f)
+            n.forward.removeAll { (try? PortForward.parse($0)).map { $0.bind == p.bind && $0.hostPort == p.hostPort } ?? false }
+            n.forward.append(p.description)
+        }
+        if (c.network ?? n.mode) != .vmac, !(c.allow.isEmpty && c.block.isEmpty && c.forward.isEmpty) {
+            Output.err("warning: --allow, --block and --forward only apply with --network vmac")
         }
     }
 

@@ -18,7 +18,9 @@ public struct Creator {
         public var fullName: String?
         public var sudoNoPassword = false
         public var region = RegionSpec()
-        public var network: NetworkMode = .nat
+        public var network: NetworkMode = .vmac
+        /// allow / block / forward for `network: vmac` (mode and MAC come from `network` and a fresh address).
+        public var netRules = NetworkSpec()
         public var shares: [ShareSpec] = []
         public var audio: Bool?                  // nil = what the profile says
         public var profile: PerfProfile = .balanced
@@ -136,6 +138,9 @@ public struct Creator {
         log("placement:\n\(placement)")
         placement.warnings.forEach { log("note: \($0)") }
 
+        cfg.network.allow = req.netRules.allow
+        cfg.network.block = req.netRules.block
+        cfg.network.forward = req.netRules.forward
         cfg.network.mode = req.network
         cfg.network.mac = MachineBuilder.randomMAC()
         cfg.shares = req.shares
@@ -206,7 +211,7 @@ public struct Creator {
         try await provision(bundle: bundle, cfg: cfg, creds: creds, drives: drives)
         try Data().write(to: bundle.provisionedMarkerURL)
 
-        if cfg.performance.warmSnapshot && cfg.network.mode == .nat {
+        if cfg.performance.warmSnapshot && GuestSSH.supported(cfg) {
             try await warmUp(bundle: bundle, cfg: cfg, creds: creds, drives: drives)
         }
 
@@ -228,7 +233,7 @@ public struct Creator {
 
     func install(bundle: VMBundle, cfg: VMConfig, drives: [Drive], ipsw: URL) async throws {
         log("installing macOS (10–30 minutes)…")
-        let runner = VMRunner(bundle: bundle, configuration: try MachineBuilder.build(bundle, config: cfg, drives: drives))
+        let runner = try VMRunner(bundle: bundle, config: cfg, drives: drives)
         let installer = VZMacOSInstaller(virtualMachine: runner.vm, restoringFromImageAt: ipsw)
         let progress = ProgressPrinter(label: "install")
         let obs = installer.progress.observe(\.fractionCompleted, options: [.new]) { p, _ in
@@ -245,7 +250,7 @@ public struct Creator {
 
     func provision(bundle: VMBundle, cfg: VMConfig, creds: Credentials, drives: [Drive]) async throws {
         log("first boot: creating user '\(cfg.user.username)'…")
-        let runner = VMRunner(bundle: bundle, configuration: try MachineBuilder.build(bundle, config: cfg, drives: drives))
+        let runner = try VMRunner(bundle: bundle, config: cfg, drives: drives)
         let p = VZMacGuestProvisioningOptions()
         p.username = cfg.user.username
         p.fullName = cfg.user.fullName
@@ -254,27 +259,26 @@ public struct Creator {
         p.enablesRemoteLogin = true   // needed for setup; vmac-agent will take over later
         try await runner.start(provisioning: p)
 
-        guard cfg.network.mode == .nat else {
+        guard GuestSSH.supported(cfg) else {
             log("note: network mode \(cfg.network.mode.rawValue): skipping SSH setup (region settings need vmac-agent, coming later)")
             _ = await runner.waitUntilStopped(timeout: 600)
             return
         }
+        if !runner.networkProblems.isEmpty { log("network: \(runner.networkProblems.joined(separator: "; "))") }
 
-        // Wait for an IP and SSH.
+        // Wait for SSH.
         let deadline = Date().addingTimeInterval(20 * 60)
-        var ip: String?
+        var found: GuestSSH?
         while Date() < deadline {
             if !runner.isRunning { throw VMacError(.virtualization, "VM stopped during first boot: \(runner.stopError?.localizedDescription ?? "guest shut down")") }
-            if ip == nil { ip = GuestNet.ipAddress(forMAC: cfg.network.mac) }
-            if let i = ip, GuestNet.isPortOpen(i, port: 22) { break }
+            if let s = GuestSSH.endpoint(bundle, cfg, username: cfg.user.username), s.isUp() { found = s; break }
             try await Task.sleep(for: .seconds(3))
         }
-        guard let host = ip, GuestNet.isPortOpen(host, port: 22) else {
+        guard let ssh = found else {
             await runner.forceStop()
             throw VMacError(.timeout, "the guest didn't open SSH within 20 minutes", hint: "check \(bundle.root.path) with `vmac start --window`")
         }
-        log("guest is up at \(host); installing SSH key…")
-        let ssh = GuestSSH(bundle: bundle, host: host, username: cfg.user.username)
+        log("guest is up\(ssh.proxySocket == nil ? " at \(ssh.host)" : ""); installing SSH key…")
         // sshd can accept connections slightly before accounts are ready; retry briefly.
         var lastError: Error?
         for _ in 0..<20 {
@@ -301,7 +305,7 @@ public struct Creator {
     /// the `clean` snapshot (and every `vmac reset`) starts from a settled system instead of replaying them.
     func warmUp(bundle: VMBundle, cfg: VMConfig, creds: Credentials, drives: [Drive]) async throws {
         log("warm-up boot: letting first-boot jobs settle before the clean snapshot (up to 15 min)…")
-        let runner = VMRunner(bundle: bundle, configuration: try MachineBuilder.build(bundle, config: cfg, drives: drives))
+        let runner = try VMRunner(bundle: bundle, config: cfg, drives: drives)
         let t0 = Date()
         try await runner.start()
         func elapsed() -> Int { Int(Date().timeIntervalSince(t0)) }
@@ -309,8 +313,7 @@ public struct Creator {
         var ssh: GuestSSH?
         while ssh == nil, Date() < deadline {
             if !runner.isRunning { throw VMacError(.virtualization, "VM stopped during the warm-up boot") }
-            if let ip = GuestNet.ipAddress(forMAC: cfg.network.mac), GuestNet.isPortOpen(ip, port: 22) {
-                let s = GuestSSH(bundle: bundle, host: ip, username: cfg.user.username)
+            if let s = GuestSSH.endpoint(bundle, cfg, username: cfg.user.username), s.isUp() {
                 if (try? s.run("pgrep -x Dock && pgrep -x Finder"))?.status == 0 { ssh = s }
             }
             if ssh == nil { try await Task.sleep(for: .seconds(3)) }

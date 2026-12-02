@@ -637,6 +637,7 @@ struct AdvancedTab: View {
             }
             Section("Network") {
                 Picker(selection: $vm.draft.network.mode) {
+                    Text("vmac router (internet, not this Mac or LAN)").tag(NetworkMode.vmac)
                     Text("NAT (shared with this Mac)").tag(NetworkMode.nat)
                     Text("None").tag(NetworkMode.none)
                 } label: { SettingLabel("Mode", key: "network.mode", vm: vm) }
@@ -644,6 +645,28 @@ struct AdvancedTab: View {
                     label: { SettingLabel("MAC address", key: "network.mac", vm: vm) }
                 if vm.draft.network.mode == .none {
                     Text("Without network there's no SSH: exec, cp and region settings stop working.").font(.caption).foregroundStyle(.orange)
+                }
+                if vm.draft.network.mode == .nat {
+                    Text("With NAT the guest can reach services on this Mac and devices on your LAN.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if vm.draft.network.mode == .vmac {
+                Section {
+                    Toggle("Internet", isOn: netKeyword("internet", allowedByDefault: true))
+                    Toggle("This Mac (as host.vmac.internal)", isOn: netKeyword("host", allowedByDefault: false))
+                    Toggle("Local network", isOn: netKeyword("lan", allowedByDefault: false))
+                    LabeledContent("Also allow") {
+                        TextField("", text: netList(\.allow), prompt: Text("github.com, 192.168.1.20"))
+                    }
+                    LabeledContent("Also block") {
+                        TextField("", text: netList(\.block), prompt: Text("example.com, 1.2.3.0/24"))
+                    }
+                    LabeledContent("Port forwards") {
+                        TextField("", text: netList(\.forward, keywords: false), prompt: Text("8080:80"))
+                    }
+                    Toggle(isOn: $vm.draft.network.log) { SettingLabel("Traffic log", key: "network.log", vm: vm) }
+                } header: { SettingLabel("Network rules", key: "network.allow", vm: vm) } footer: {
+                    Text("Names cover their subdomains. A forward like 8080:80 lets this Mac's 127.0.0.1:8080 reach the guest's port 80. Rules reach a running VM when you save; `vmac net log` shows the traffic.")
                 }
             }
             Section {
@@ -718,6 +741,29 @@ struct AdvancedTab: View {
     func setPointer(_ k: PointerKind, _ on: Bool) {
         if on { if !vm.draft.pointer.contains(k) { vm.draft.pointer.append(k) } }
         else if vm.draft.pointer.count > 1 { vm.draft.pointer.removeAll { $0 == k } }
+    }
+
+    /// host / lan / internet as toggles over the allow and block lists.
+    func netKeyword(_ k: String, allowedByDefault: Bool) -> Binding<Bool> {
+        Binding(get: {
+            allowedByDefault ? !vm.draft.network.block.contains(k) : vm.draft.network.allow.contains(k)
+        }, set: { on in
+            vm.draft.network.allow.removeAll { $0 == k }
+            vm.draft.network.block.removeAll { $0 == k }
+            if on != allowedByDefault { on ? vm.draft.network.allow.append(k) : vm.draft.network.block.append(k) }
+        })
+    }
+
+    /// A list (without the keywords the toggles handle) as comma-separated text.
+    func netList(_ path: WritableKeyPath<NetworkSpec, [String]>, keywords: Bool = true) -> Binding<String> {
+        let kw: Set<String> = keywords ? ["internet", "host", "lan"] : []
+        return Binding(get: {
+            vm.draft.network[keyPath: path].filter { !kw.contains($0) }.joined(separator: ", ")
+        }, set: { text in
+            let kept = vm.draft.network[keyPath: path].filter { kw.contains($0) }
+            let items = text.split(whereSeparator: { $0 == "," || $0 == " " }).map { String($0) }.filter { !$0.isEmpty }
+            vm.draft.network[keyPath: path] = kept + items.filter { !kw.contains($0.lowercased()) }
+        })
     }
 
     func addShare() {

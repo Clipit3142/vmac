@@ -35,6 +35,22 @@ public enum GuestNet {
     public static func isPortOpen(_ host: String, port: Int, timeoutSeconds: Int = 2) -> Bool {
         (try? Shell.run("/usr/bin/nc", ["-z", "-G", "\(timeoutSeconds)", host, "\(port)"]))?.status == 0
     }
+
+    /// Whether an SSH server greets us through a unix socket (the `network: vmac` router's SSH socket
+    /// connects through to the guest's port 22, and closes at once if nothing listens there).
+    public static func sshGreets(socketPath: String, timeoutSeconds: Int = 3) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        guard var addr = try? ControlServer.address(socketPath) else { return false }
+        let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        guard rc == 0 else { return false }
+        var tv = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var buf = [UInt8](repeating: 0, count: 64)
+        let n = read(fd, &buf, buf.count)
+        return n >= 4 && Array(buf[0..<4]) == Array("SSH-".utf8)
+    }
 }
 
 /// SSH to the guest with the per-VM key (or the password, once, to install that key).
@@ -42,16 +58,56 @@ public struct GuestSSH: Sendable {
     public var bundle: VMBundle
     public var host: String
     public var username: String
+    /// `network: vmac`: the router's unix socket that leads to the guest's port 22 (`host` is then a label).
+    public var proxySocket: String?
 
-    public init(bundle: VMBundle, host: String, username: String) {
-        self.bundle = bundle; self.host = host; self.username = username
+    public init(bundle: VMBundle, host: String, username: String, proxySocket: String? = nil) {
+        self.bundle = bundle; self.host = host; self.username = username; self.proxySocket = proxySocket
+    }
+
+    /// How vmac reaches a running VM's SSH: with Apple NAT at the guest's vmnet address, with `network: vmac`
+    /// through the router's socket. Nil when neither applies (network none, or no address yet).
+    public static func endpoint(_ bundle: VMBundle, _ cfg: VMConfig, username: String) -> GuestSSH? {
+        switch cfg.network.mode {
+        case .nat:
+            return GuestNet.ipAddress(forMAC: cfg.network.mac).map { GuestSSH(bundle: bundle, host: $0, username: username) }
+        case .vmac:
+            let path = NetRouter.sshSocketPath(for: bundle)
+            guard FileManager.default.fileExists(atPath: path) else { return nil }
+            return GuestSSH(bundle: bundle, host: "guest", username: username, proxySocket: path)
+        case .none, .bridged:
+            return nil
+        }
+    }
+
+    /// Whether the network mode lets vmac use SSH at all.
+    public static func supported(_ cfg: VMConfig) -> Bool { cfg.network.mode == .nat || cfg.network.mode == .vmac }
+
+    /// Whether the guest's SSH server answers.
+    public func isUp() -> Bool {
+        if let p = proxySocket { return GuestNet.sshGreets(socketPath: p) }
+        return GuestNet.isPortOpen(host, port: 22)
     }
 
     var knownHosts: String { bundle.sshDir.appendingPathComponent("known_hosts").path }
 
+    /// Options for an interactive `ssh` (no batch mode, no keepalive cut-off).
+    public func interactiveOptions() -> [String] {
+        var o = ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\(knownHosts)",
+                 "-o", "IdentitiesOnly=yes", "-i", bundle.sshKeyURL.path]
+        if let p = proxySocket { o += proxyOptions(p) }
+        return o
+    }
+
+    func proxyOptions(_ p: String) -> [String] {
+        ["-o", "ProxyCommand=/usr/bin/nc -U '\(p.replacingOccurrences(of: "'", with: "'\\''"))'", "-o", "HostKeyAlias=vmac-guest"]
+    }
+
     func baseOptions() -> [String] {
-        ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\(knownHosts)",
-         "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "-o", "LogLevel=ERROR"]
+        var o = ["-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\(knownHosts)",
+                 "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", "-o", "LogLevel=ERROR"]
+        if let p = proxySocket { o += proxyOptions(p) }
+        return o
     }
 
     /// Connection reuse (PLAN.md §12b R7): the first key-auth command opens a master connection that later

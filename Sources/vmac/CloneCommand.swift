@@ -128,6 +128,7 @@ enum CreateFrom {
         }
         if let p = c.profile { _ = cfg.apply(profile: p) }
         if let n = c.network { cfg.network.mode = n }
+        try Create.applyNet(c, to: &cfg.network)
         if !c.share.isEmpty { cfg.shares = try c.share.map(Create.parseShare) }
         if c.noAudio { cfg.audio.output = false }
         if let v = c.locale { cfg.region.locale = v }

@@ -10,6 +10,7 @@ R6/R7 and `start --timing`). See README "Status" and the P5 findings in §10. **
 `llm install`, strict scope; findings in §12). **P7 done** (`perf`, profiles, stop = suspend, `disk move`;
 results in §12b). **P8 built** (`vmac ui` settings window; as built in §12a; waiting for hands-on QA).
 **P9 done** (data disks, `disk grow`, `clone`/`create --from`, `share`, `start --without-data`; as built in §4).
+**P10 done** (2026-12-02: `network: vmac` router, rules, forwards, `vmac net`; default for new VMs; as built in §7).
 ✅ = verified on this machine.
 
 ---
@@ -351,6 +352,51 @@ idea, the same design as Lima user-v2/gvproxy, Docker's vpnkit, and passt:
 Not possible: bridged mode (needs Apple-granted `com.apple.vm.networking`). It stays in config but is
 refused unless the binary carries that entitlement.
 
+### As built (P10)
+- **Where:** `Sources/VMacCore/Net/`: `Packets` (Ethernet/ARP/IPv4/UDP/TCP/ICMP), `DHCPDNS`, `NetPolicy`,
+  `TCPFlow`, `PortForward`, `NetRouter`. `VMRunner(bundle:config:drives:)` makes the router for mode
+  `vmac`; it starts with the VM (boot or restore) and stops with it. One serial queue, plain BSD sockets
+  and GCD sources (no Network.framework: per-flow backpressure is simpler with fds).
+- **Link:** `VZFileHandleNetworkDeviceAttachment` on a `SOCK_DGRAM` socketpair (1 MB send / 4 MB receive
+  buffers), MTU 1500. Frames to the guest that hit ENOBUFS queue and retry every 0.5 ms; TCP stops
+  sending while the queue holds more than 64 frames.
+- **Addresses:** guest 10.233.233.2 (fixed, one guest per router), gateway/DHCP/DNS .1, this Mac's
+  loopback as .254 = `host.vmac.internal` (always resolves; connecting needs `allow host`). Router MAC
+  02:76:6d:61:63:01. IPv6 frames are dropped and AAAA lookups answered empty.
+- **TCP:** terminated in the router. A guest SYN is checked, then a non-blocking `connect()`; the SYN-ACK
+  goes out only once the real connection is up (refused/unreachable/20 s → RST, so failures are fast).
+  MSS 1460, window scaling (shift 3) when the guest offers it, no SACK/timestamps. In-order receive
+  (out-of-order is dropped and re-acked), go-back-N resend with RTO 0.3 s doubling to 8 s, fast resend on
+  3 duplicate ACKs, zero-window probes. 1 MB host→guest and 256 KB guest→host buffers; the advertised
+  window shrinks when the host socket is full, and host reads pause when the guest is slow.
+- **UDP:** one host socket per guest source port; replies only from addresses the guest sent to (and that
+  the rules allow). Idle flows close after 120 s. Big replies are IP-fragmented to the guest.
+- **DNS:** queries to .1:53 are checked against name rules (blocked → NXDOMAIN; a blocked name anywhere in
+  the CNAME chain also counts), forwarded to `/etc/resolv.conf`'s nameservers (re-read every 5 s, 2 s
+  timeout, 3 tries), and the A answers fill a name cache (≥ 1 hour per entry) that connection checks use.
+- **Ping:** unprivileged `SOCK_DGRAM`/`IPPROTO_ICMP` socket; replies matched by address, id and sequence.
+- **Policy** (`NetPolicy`): built-in allow 0/0, guarded blocks for LAN ranges, reserved ranges and this
+  Mac's addresses (rescanned every 30 s). Longest prefix wins; a rule for exactly a built-in range replaces
+  it; name rules beat address rules except the guarded blocks; most specific name wins, block wins ties.
+- **Forwards:** listening sockets (127.0.0.1 unless a bind address is given) whose connections become
+  router-initiated TCP connections to the guest port, from the gateway address. vmac's own SSH uses the
+  same path through a unix socket (`.vmac/ssh.sock`, or `/tmp/vmac-<uid>/<uuid>-ssh.sock` for long paths)
+  with `ProxyCommand=nc -U` and `HostKeyAlias=vmac-guest`; `GuestSSH.endpoint` picks NAT or socket.
+- **Live changes:** `POST /v1/net` with the new `NetworkSpec`; open connections the new rules block are
+  reset; forwards are added/removed. `GET /v1/net` gives counters. `config set` and the settings window
+  push the same way.
+- **Log:** `.vmac/net.log`, rotated at 5 MB: allow/close (bytes, duration)/block (rate-limited per
+  destination to once per 10 s)/dns/forward/rules lines.
+
+Results on a clone of `dev` (`create --from dev:clean --network vmac`): DHCP and SSH up 27 s after start;
+first-boot guest steps ran over the socket; `example.com` 200; this Mac's LAN address refused (logged
+`host`); `host.vmac.internal` refused, then served after `allow host`; `block internet` + `allow
+example.com` → example.com and www.example.com 200, apple.com and 1.1.1.1 refused; changing rules reset
+28 open connections; forward 18080 → guest `nc -l 8000` worked; ping 1.1.1.1 ok; suspend + resume kept
+networking (new router, guest keeps its lease). Throughput: download 25.6 MB/s vs 24.5 on the host (line
+limit), upload 21.5 vs 32.5 MB/s, local host→guest 390 MB/s. Not run: a fresh `vmac create` install with
+the router (provisioning uses the same SSH path as the guest steps that did run).
+
 ---
 
 ## 8. Agent access and confinement (D5)
@@ -370,8 +416,9 @@ can't, can't. This lines up with Claude Code's sandbox, which limits file access
 - Clipboard sync off by default.
 - vmac-agent protocol is **host-initiated only**: the guest can't call any host action. The vsock listener is
   in the guest, and the host connects to it.
-- Networking: full confinement with `network: none` now, or `network: vmac` once the router ships. NAT has
-  the caveat in §7.
+- Networking: `network: vmac` (the default since P10) keeps the guest off this Mac and the LAN, and
+  `block internet` + allow rules confine it further; `network: none` has no network at all. NAT has the
+  caveat in §7.
 - The guest has no Apple ID and no host credentials. The only thing copied in is the per-VM SSH public key.
 
 ---
@@ -670,7 +717,7 @@ Tests/VMacCoreTests  Tests/VMacHostTests  Tests/VMacIntegrationTests (VMAC_IT=1)
 | P7 ✅ | Performance (§12b): profiles, stop = suspend, lean guest, `disk move`, balloon, `perf` | every lever measured (§12b P7 results); resume 11–14 s vs 28–56 s cold start; balloon and host caching rejected on measurement |
 | P8 | Settings window (`vmac ui`, §12a), including a Performance tab | every vmac.json setting editable with live caps; New VM flow matches `vmac create` (built; QA pending) |
 | P9 ✅ | Data disks across drives, `disk grow`, clone/`--from`, shares (snapshots/`reset` already done) | clone boots renamed; boot disk grown 64→80G with recovery intact; data disk formatted, grown, reformatted after restoring an older snapshot; shares change live |
-| P10 | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works |
+| P10 ✅ | `network: vmac` router + policies + forwards; then default | guest can't reach host/LAN; allow-list works (host address and alias refused, `block internet` + `allow example.com` only reaches example.com; default for new VMs) |
 | P11 | Docs, `--json` everywhere, polish | — |
 
 P1 and the non-VM parts of P3–P6 can be built and unit-tested now. Anything that boots a VM waits for disk

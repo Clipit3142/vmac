@@ -35,6 +35,9 @@ public enum LLMGuide {
       accounts, purchases, posting online.
     - Don't share host folders with the VM (`vmac share add`), or add, grow or clone disks, unless the user
       asks: a shared folder gives the VM access to the user's files.
+    - The VM's network may be limited on purpose (`vmac net`): don't loosen it (`vmac net allow`, `vmac net
+      forward`, another network mode) unless the user asks. When something in the VM can't connect,
+      `vmac net log --blocked` says what was blocked and why; tell the user what would need allowing.
     - If a tool says the user locked agents out ("input mode: user"), stop driving and tell the user.
       Screenshots still work.
     - An orange border in the VM window tells the user an agent is typing. They may be watching.

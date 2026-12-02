@@ -10,11 +10,27 @@ public final class VMRunner: NSObject, VZVirtualMachineDelegate {
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopped = false
 
-    public init(bundle: VMBundle, configuration: VZVirtualMachineConfiguration) {
+    /// The `network: vmac` router, running while the VM does.
+    public private(set) var router: NetRouter?
+    /// Problems the router reported when it started (a forward whose port is taken).
+    public private(set) var networkProblems: [String] = []
+
+    public init(bundle: VMBundle, configuration: VZVirtualMachineConfiguration, router: NetRouter? = nil) {
         self.bundle = bundle
         self.vm = VZVirtualMachine(configuration: configuration)
+        self.router = router
         super.init()
         vm.delegate = self
+    }
+
+    /// Builds the machine (and its router, for `network: vmac`) from the config.
+    public convenience init(bundle: VMBundle, config cfg: VMConfig, drives: [Drive]) throws {
+        let router = cfg.network.mode == .vmac ? try NetRouter(bundle: bundle, spec: cfg.network) : nil
+        self.init(bundle: bundle, configuration: try MachineBuilder.build(bundle, config: cfg, drives: drives, router: router), router: router)
+    }
+
+    private func startNetwork() {
+        if let r = router { networkProblems = r.start() }
     }
 
     public var isRunning: Bool { vm.state == .running || vm.state == .paused || vm.state == .starting }
@@ -28,7 +44,9 @@ public final class VMRunner: NSObject, VZVirtualMachineDelegate {
             }
         }
         stopped = false
+        startNetwork()
         do { try await vm.start(options: opts) } catch {
+            router?.stop()
             throw VMacError(.virtualization, "VM failed to start: \(error.localizedDescription)")
         }
     }
@@ -77,7 +95,9 @@ public final class VMRunner: NSObject, VZVirtualMachineDelegate {
     /// Restores a saved state into this (stopped) VM and resumes it.
     public func restoreState(from url: URL) async throws {
         stopped = false
+        startNetwork()
         do { try await vm.restoreMachineStateFrom(url: url) } catch {
+            router?.stop()
             let ns = error as NSError
             let under = (ns.userInfo[NSUnderlyingErrorKey] as? NSError).map { " [\($0.domain) \($0.code)]" } ?? ""
             throw VMacError(.virtualization, "couldn't restore the saved state: \(error.localizedDescription) (\(ns.domain) \(ns.code))\(under)")
@@ -111,6 +131,7 @@ public final class VMRunner: NSObject, VZVirtualMachineDelegate {
         guard !stopped else { return }
         stopped = true
         stopError = error
+        router?.stop()
         let w = stopWaiters
         stopWaiters = []
         w.forEach { $0.resume() }

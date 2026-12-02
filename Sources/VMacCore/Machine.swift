@@ -48,7 +48,7 @@ public enum MachineBuilder {
         _ = try? Shell.run("/usr/bin/tmutil", ["addexclusion", url.path])
     }
 
-    public static func build(_ bundle: VMBundle, config cfg: VMConfig, drives: [Drive]) throws -> VZVirtualMachineConfiguration {
+    public static func build(_ bundle: VMBundle, config cfg: VMConfig, drives: [Drive], router: NetRouter? = nil) throws -> VZVirtualMachineConfiguration {
         let c = VZVirtualMachineConfiguration()
         c.platform = try platform(bundle)
         c.bootLoader = VZMacOSBootLoader()
@@ -81,6 +81,12 @@ public enum MachineBuilder {
 
         // Network.
         switch cfg.network.mode {
+        case .vmac:
+            guard let router else { throw VMacError(.usage, "network mode vmac needs its router (build the VM with VMRunner(bundle:config:drives:))") }
+            let n = VZVirtioNetworkDeviceConfiguration()
+            n.attachment = router.attachment
+            if let mac = VZMACAddress(string: cfg.network.mac) { n.macAddress = mac }
+            c.networkDevices = [n]
         case .nat:
             let n = VZVirtioNetworkDeviceConfiguration()
             n.attachment = VZNATNetworkDeviceAttachment()

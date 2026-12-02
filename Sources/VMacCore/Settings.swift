@@ -12,6 +12,11 @@ public enum ConfigRules {
             || (key.hasPrefix("storage.data.") && (key.hasSuffix(".path") || key.hasSuffix(".volumeUUID")))
     }
 
+    /// Network rules, forwards and logging reach a running `network: vmac` VM at once (`vmac net apply`).
+    public static func isLiveNetwork(_ key: String) -> Bool {
+        ["network.allow", "network.block", "network.forward", "network.log"].contains { key == $0 || key.hasPrefix($0 + ".") }
+    }
+
     static func isDiskSize(_ key: String) -> Bool { key.hasPrefix("storage.") && key.hasSuffix(".size") }
 
     public static func guardEditable(_ key: String) throws {
@@ -35,6 +40,7 @@ public enum ConfigRules {
         if isCreateOnly(key) || isDiskSize(key) { return .create }
         if key.hasPrefix("region.") || key == "region" || key.hasPrefix("guest.") || key == "performance.leanGuest" { return .guestSetup }
         if ["performance.stopAction", "performance.stateDrive", "performance.warmSnapshot", "performance.profile", "name"].contains(key) { return .now }
+        if isLiveNetwork(key) { return .now }
         return .nextStart
     }
 
@@ -102,6 +108,18 @@ public enum ConfigRules {
         if new.display.width < 640 || new.display.height < 480 { fail("display", "display must be at least 640×480") }
         if new.network.mac != "auto" && !isMAC(new.network.mac) { fail("network", "'\(new.network.mac)' isn't a MAC address like 52:54:00:12:34:56") }
         if new.performance.stateDrive.trimmingCharacters(in: .whitespaces).isEmpty { fail("performance", "stateDrive can't be empty (use auto)") }
+        for r in new.network.allow + new.network.block where (try? NetPolicy.parse(r)) == nil {
+            fail("network", "'\(r)' isn't a rule: use an address, a CIDR, a name, or host, lan or internet")
+        }
+        var listening = Set<String>()
+        for f in new.network.forward {
+            guard let pf = try? PortForward.parse(f) else { fail("network", "'\(f)' isn't a port forward like 8080:80"); continue }
+            if !listening.insert("\(pf.bind):\(pf.hostPort)").inserted { fail("network", "two forwards listen on \(pf.bind):\(pf.hostPort)") }
+        }
+        if new.network.mode != .vmac, new.network != old.network,
+           !(new.network.allow.isEmpty && new.network.block.isEmpty && new.network.forward.isEmpty) {
+            c.warnings.append("network rules and forwards only apply with network mode vmac (this VM uses \(new.network.mode.rawValue))")
+        }
         var shareNames = Set<String>()
         for s in new.shares {
             if s.name.isEmpty { fail("shares", "every shared folder needs a name") }
@@ -160,7 +178,7 @@ public struct CreateOptions: Codable, Sendable, Equatable {
     public var hostname: String?
     public var appearance: String?
     public var automationDefaults = true
-    public var network: NetworkMode = .nat
+    public var network: NetworkMode = .vmac
     public var shares: [ShareSpec] = []
     public var audio: Bool?                // nil = profile's
     public var fullName: String?
@@ -190,7 +208,7 @@ public struct CreateOptions: Codable, Sendable, Equatable {
         if let v = hostname, !v.isEmpty { a += ["--hostname", v] }
         if let v = appearance { a += ["--appearance", v] }
         if !automationDefaults { a.append("--no-automation-defaults") }
-        if network != .nat { a += ["--network", network.rawValue] }
+        if network != .vmac { a += ["--network", network.rawValue] }
         for s in shares { a += ["--share", s.host + (s.readOnly ? "" : ":rw")] }
         if audio == false { a.append("--no-audio") }
         if let v = fullName, !v.isEmpty { a += ["--full-name", v] }

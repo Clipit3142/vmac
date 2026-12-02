@@ -180,24 +180,39 @@ public struct DisplaySpec: Codable, Sendable, Equatable {
 public enum GraphicsMode: String, Codable, Sendable, CaseIterable { case metal, none }
 
 public enum NetworkMode: String, Codable, Sendable, CaseIterable {
-    case nat, none
+    /// vmac's own router in the host process (PLAN.md §7): internet yes, this Mac and the LAN no, by rules.
+    case vmac
+    /// Apple's NAT: the guest can reach this Mac's services and the LAN.
+    case nat
+    case none
     /// Requires the restricted com.apple.vm.networking entitlement; refused otherwise.
     case bridged
 }
 
 public struct NetworkSpec: Codable, Sendable, Equatable {
-    public var mode: NetworkMode = .nat
+    public var mode: NetworkMode = .vmac
     /// "auto" or a MAC address like 52:54:00:12:34:56. Set to a concrete value at creation.
     public var mac: String = "auto"
     public var bridgeInterface: String?
+    /// Rules for `mode: vmac` (see NetPolicy): addresses, CIDRs, names, or host / lan / internet.
+    public var allow: [String] = []
+    public var block: [String] = []
+    /// Port forwards for `mode: vmac` (see PortForward), e.g. "8080:80".
+    public var forward: [String] = []
+    /// Keep a traffic log in .vmac/net.log (`mode: vmac`).
+    public var log: Bool = true
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case mode, mac, bridgeInterface }
+    enum CodingKeys: String, CodingKey { case mode, mac, bridgeInterface, allow, block, forward, log }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        mode = try c.decodeIfPresent(NetworkMode.self, forKey: .mode) ?? .nat
+        mode = try c.decodeIfPresent(NetworkMode.self, forKey: .mode) ?? .vmac   // vmac always writes it; existing VMs keep theirs
         mac = try c.decodeIfPresent(String.self, forKey: .mac) ?? "auto"
         bridgeInterface = try c.decodeIfPresent(String.self, forKey: .bridgeInterface)
+        allow = try c.decodeIfPresent([String].self, forKey: .allow) ?? []
+        block = try c.decodeIfPresent([String].self, forKey: .block) ?? []
+        forward = try c.decodeIfPresent([String].self, forKey: .forward) ?? []
+        log = try c.decodeIfPresent(Bool.self, forKey: .log) ?? true
     }
 }
 

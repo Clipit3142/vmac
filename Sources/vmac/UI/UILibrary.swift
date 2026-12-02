@@ -268,7 +268,14 @@ final class VMItem: Identifiable {
             configMTime = Self.mtime(bundle.configURL)
             saved = new; draft = new
             changedOnDisk = false
-            var notes = warnings + ConfigRules.notes(changed: changed.filter { !(isRunning && $0.hasPrefix("shares")) }, running: isRunning, suspended: state == .suspended)
+            var notes = warnings + ConfigRules.notes(changed: changed.filter { !(isRunning && ($0.hasPrefix("shares") || ConfigRules.isLiveNetwork($0))) }, running: isRunning, suspended: state == .suspended)
+            if isRunning && changed.contains(where: ConfigRules.isLiveNetwork) {
+                let path = bundle.root.path
+                Task {
+                    let r = await CLI.run(["net", "apply", "--vm", path])
+                    self.notice = (self.notice ?? "Saved.") + (r.ok ? " Network rules updated in the running VM." : " " + r.message.replacingOccurrences(of: "error: ", with: "").capitalizedFirst + ".")
+                }
+            }
             if isRunning && changed.contains(where: { $0.hasPrefix("shares") }) {
                 // Shared folders can change on the running VM; `vmac share apply` says if it can't.
                 let path = bundle.root.path

@@ -10,12 +10,12 @@ func guestSSH(_ globals: Globals) throws -> (GuestSSH, Credentials, VMConfig) {
 func guestSSH(_ b: VMBundle) throws -> (GuestSSH, Credentials, VMConfig) {
     let c = try b.loadConfig()
     guard b.runningPID != nil else { throw VMacError(.wrongState, "\(c.name) isn't running", hint: "vmac start --vm \(b.root.path)") }
-    guard c.network.mode == .nat else { throw VMacError(.guestUnreachable, "network mode \(c.network.mode.rawValue): no SSH (vmac-agent support comes later)") }
-    guard let ip = GuestNet.ipAddress(forMAC: c.network.mac) else {
+    guard GuestSSH.supported(c) else { throw VMacError(.guestUnreachable, "network mode \(c.network.mode.rawValue): no SSH (vmac-agent support comes later)") }
+    let creds = try Credentials.load(b)
+    guard let ssh = GuestSSH.endpoint(b, c, username: creds.username) else {
         throw VMacError(.guestUnreachable, "\(c.name) has no IP address yet", hint: "it may still be booting; try again in a few seconds")
     }
-    let creds = try Credentials.load(b)
-    return (GuestSSH(bundle: b, host: ip, username: creds.username), creds, c)
+    return (ssh, creds, c)
 }
 
 struct Exec: ParsableCommand {
@@ -75,9 +75,7 @@ struct SSH: ParsableCommand {
     func run() throws {
         try runSync(json: globals.json) {
             let (ssh, _, _) = try guestSSH(globals)
-            let args = ["/usr/bin/ssh", "-o", "StrictHostKeyChecking=accept-new",
-                        "-o", "UserKnownHostsFile=\(ssh.bundle.sshDir.appendingPathComponent("known_hosts").path)",
-                        "-o", "IdentitiesOnly=yes", "-i", ssh.bundle.sshKeyURL.path, "\(ssh.username)@\(ssh.host)"]
+            let args = ["/usr/bin/ssh"] + ssh.interactiveOptions() + ["\(ssh.username)@\(ssh.host)"]
             let cargs = args.map { strdup($0) } + [nil]
             execv(args[0], cargs)
             throw VMacError(.io, "couldn't run ssh: \(String(cString: strerror(errno)))")

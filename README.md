@@ -42,6 +42,7 @@ vmac logs -f                        # follow the host process log
 vmac reset                          # wipe back to the freshly created state
 vmac snapshot create before-test    # instant APFS snapshot (VM stopped)
 vmac config set memory=6G cpu=4     # applies on next start; caps checked
+vmac net allow github.com           # network rules (new VMs reach the internet, not this Mac or the LAN)
 vmac config apply                   # re-apply region and guest defaults to the running VM
 vmac delete                         # remove disks, snapshots, password
 ```
@@ -76,6 +77,44 @@ vmac start --without-data           # boot with only the boot disk (a data disk'
   says so). Cloning a snapshot leaves such disks out.
 - **Shared folders** change on a running VM at once if it started with at least one; otherwise at its next
   start. They're opt-in and read-only unless you add `--rw`.
+
+### Network
+
+New VMs use vmac's own router (`network: vmac`): the guest reaches the internet, but not this Mac or
+your LAN, until you say so. No root, no entitlement; the traffic is vmac's own, so a host firewall such as
+Little Snitch sees it.
+
+```bash
+vmac net                            # mode, rules, forwards, counters
+vmac net allow github.com           # a name covers its subdomains
+vmac net block internet             # allow-list mode: only what you allow gets through
+vmac net allow 192.168.1.20         # one LAN address (`allow lan` for all of it)
+vmac net allow host                 # this Mac, as host.vmac.internal (its 127.0.0.1 services)
+vmac net forward 8080:80            # this Mac's 127.0.0.1:8080 reaches the guest's port 80 (0.0.0.0:8080:80 for the LAN)
+vmac net log -f                     # connections, blocks and lookups as they happen (--blocked for blocks only)
+vmac net test example.com           # would the guest get there, and which rule decides
+vmac create bot --block internet --allow pypi.org --forward 2222:22   # rules from the start
+```
+
+- **What's blocked by default**: this Mac's own addresses, private and link-local ranges (10/8,
+  172.16/12, 192.168/16, 100.64/10, 169.254/16), loopback and multicast. Everything else is allowed.
+- **Precedence**: the longest matching address prefix wins (`allow 192.168.1.20` beats the built-in
+  `192.168.0.0/16` block); a rule for exactly a built-in range replaces it. Name rules match the names the
+  guest looked up through vmac's DNS for that address; the most specific name wins and a block wins ties.
+  A name rule beats an address rule, so `block internet` + `allow github.com` works, but a name never opens
+  this Mac or the LAN (allow those by address, `host` or `lan`), so a DNS answer can't be used to reach them.
+- **Changes apply at once** to a running VM, and open connections the new rules block are reset. The
+  rules live in vmac.json (`network.allow`, `block`, `forward`, `log`) and in the settings window.
+- **Inside the guest** it looks like an ordinary network: address 10.233.233.2, gateway and DNS
+  10.233.233.1, IPv4 only (lookups for IPv6 addresses come back empty, so apps use IPv4 at once). TCP, UDP
+  and ping work; vmac's SSH-based features (`exec`, `cp`, setup steps) reach the guest through a private
+  socket in `.vmac/`, not over the network.
+- **Limits**: name rules only see lookups that go through vmac's DNS; with the internet allowed, a guest
+  can use its own DNS-over-HTTPS and connect by address. Use `block internet` when that matters. Shared
+  CDN addresses can serve both an allowed and a blocked name, and then the block wins.
+- `network: nat` (Apple's NAT) is still there: the guest can then reach this Mac's network services and
+  the LAN. Existing VMs keep the mode they were created with; switch with
+  `vmac config set network.mode=vmac` (at the next start). `network: none` has no network device at all.
 
 ### Settings window
 
@@ -248,8 +287,8 @@ the control socket, StorageGuard, input modes (`input-mode`, `start --view-only`
 indicator, the screen/input API (`screen`, `input`, `start --wait/--timing`; P5), and the MCP server and
 skill (`mcp`, `llm install|uninstall|prompt`; P6), and performance (`perf`, `perf bench`, profiles,
 stop = suspend, lean guest, warm clean snapshot, `disk list|move`; P7), the settings window (`ui`; P8),
-and disks, clones and shared folders (`disk add|grow|remove`, `clone`, `create --from`, `share`,
-`start --without-data`; P9).
+disks, clones and shared folders (`disk add|grow|remove`, `clone`, `create --from`, `share`,
+`start --without-data`; P9), and the vmac network router (`network: vmac`, `net`; P10, the default for
+new VMs).
 
-Not yet: guest agent over vsock, keyboard layouts other than U.S., the vmac network router. See PLAN.md
-milestones.
+Not yet: guest agent over vsock, keyboard layouts other than U.S. See PLAN.md milestones.

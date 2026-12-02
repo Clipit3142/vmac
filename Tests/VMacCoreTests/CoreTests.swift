@@ -40,7 +40,7 @@ import Testing
         #expect(cfg.cpu == 4)
         #expect(cfg.user.username == "admin")
         #expect(cfg.user.sudoNoPassword == false)
-        #expect(cfg.network.mode == .nat)
+        #expect(cfg.network.mode == .vmac)
         #expect(cfg.storage.boot.size == .gib(64))
     }
 

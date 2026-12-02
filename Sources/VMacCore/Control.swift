@@ -380,3 +380,11 @@ public struct OKReply: Codable, Sendable {
     public init(state: String, message: String? = nil) { self.state = state; self.message = message }
 }
 
+
+/// `network: vmac` state of a running VM (`GET /v1/net`), and the reply to new rules (`POST /v1/net` with a
+/// NetworkSpec): problems are forwards that couldn't listen.
+public struct NetReply: Codable, Sendable {
+    public var status: NetRouter.Status
+    public var problems: [String]
+    public init(status: NetRouter.Status, problems: [String] = []) { self.status = status; self.problems = problems }
+}

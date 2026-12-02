@@ -25,8 +25,8 @@ enum StartupTimer {
     static func wait(bundle: VMBundle, cfg: VMConfig, since t0: Date, until: StartWait, timeout: TimeInterval = 300) async throws -> [(String, Double)] {
         var phases: [(String, Double)] = [("running", Date().timeIntervalSince(t0))]
         guard until != .running else { return phases }
-        guard cfg.network.mode == .nat else {
-            throw VMacError(.usage, "--wait \(until.rawValue) needs SSH (network: nat)")
+        guard GuestSSH.supported(cfg) else {
+            throw VMacError(.usage, "--wait \(until.rawValue) needs SSH (network: vmac or nat)")
         }
         let deadline = Date().addingTimeInterval(timeout)
         func poll(_ what: String, _ check: @escaping @Sendable () -> Bool) async throws {
@@ -37,13 +37,10 @@ enum StartupTimer {
             }
             phases.append((what, Date().timeIntervalSince(t0)))
         }
-        let mac = cfg.network.mac
         // (No separate "ip" phase: the DHCP lease survives reboots, so the address is known at once.)
         let creds = try Credentials.load(bundle)
         let b = bundle
-        let ssh: @Sendable () -> GuestSSH? = {
-            GuestNet.ipAddress(forMAC: mac).map { GuestSSH(bundle: b, host: $0, username: creds.username) }
-        }
+        let ssh: @Sendable () -> GuestSSH? = { GuestSSH.endpoint(b, cfg, username: creds.username) }
         try await poll("ssh") { (try? ssh()?.run("true"))?.status == 0 }
         guard until == .desktop else { return phases }
         try await poll("desktop") { (try? ssh()?.run("pgrep -x Dock && pgrep -x Finder"))?.status == 0 }

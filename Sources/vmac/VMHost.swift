@@ -9,7 +9,7 @@ import VMacCore
 @MainActor
 final class VMHost: NSObject, NSWindowDelegate {
     let bundle: VMBundle
-    let cfg: VMConfig
+    var cfg: VMConfig
     let initialMode: WindowMode
     let recovery: Bool
     let hasGUI: Bool
@@ -80,8 +80,7 @@ final class VMHost: NSObject, NSWindowDelegate {
         }
 
         let drives = DriveScanner.scan()
-        let configuration = try MachineBuilder.build(bundle, config: cfg, drives: drives)
-        runner = VMRunner(bundle: bundle, configuration: configuration)
+        runner = try VMRunner(bundle: bundle, config: cfg, drives: drives)
         storageGuard = StorageGuard(bundle: bundle, config: cfg, drives: drives)
         lastHealth = storageGuard.check()
         if let why = StorageGuard.pauseReason(lastHealth) { throw VMacError(.storage, "won't start: \(why.replacingOccurrences(of: "storage: ", with: ""))") }
@@ -99,6 +98,7 @@ final class VMHost: NSObject, NSWindowDelegate {
         }
         startedAt = Date()
         setState("running")
+        for p in runner.networkProblems { log("network: \(p)") }
         try startControlServer()
         log("\(cfg.name) running (\(initialMode.rawValue), \(cfg.cpu) CPU, \(cfg.memory) RAM\(restoredFromSuspend ? ", resumed from suspend" : ""))")
 
@@ -137,7 +137,7 @@ final class VMHost: NSObject, NSWindowDelegate {
                 // A changed config (CPU, memory, …) or a host update can invalidate the file: cold boot instead.
                 log("warning: \(error.localizedDescription); booting normally (unsaved work in the suspended session is lost)")
                 bundle.discardState()
-                runner = VMRunner(bundle: bundle, configuration: try MachineBuilder.build(bundle, config: cfg, drives: DriveScanner.scan()))
+                runner = try VMRunner(bundle: bundle, config: cfg, drives: DriveScanner.scan())
             }
         }
         try await runner.start(recovery: recovery)
@@ -271,6 +271,15 @@ final class VMHost: NSObject, NSWindowDelegate {
                 return try window(r.mode, screen: r.screen)
             case ("POST", "/v1/shares"):
                 return try setShares(try req.json(SharesRequest.self).shares)
+            case ("GET", "/v1/net"):
+                guard let r = runner.router else { throw VMacError(.wrongState, "\(cfg.name) uses network mode \(cfg.network.mode.rawValue), not vmac") }
+                return .json(NetReply(status: r.status()))
+            case ("POST", "/v1/net"):
+                guard let r = runner.router else { throw VMacError(.wrongState, "\(cfg.name) started with network mode \(cfg.network.mode.rawValue); the rules apply when it starts with vmac") }
+                let spec = try req.json(NetworkSpec.self)
+                let problems = r.apply(spec)
+                cfg.network = spec
+                return .json(NetReply(status: r.status(), problems: problems))
             case ("POST", "/v1/input-mode"):
                 setInputMode(try req.json(InputModeRequest.self).mode)
                 return .json(OKReply(state: state, message: "input: \(inputMode.rawValue)"))
@@ -298,11 +307,11 @@ final class VMHost: NSObject, NSWindowDelegate {
     /// Runs pending guest steps (GuestTasks) once the guest answers SSH after a fresh boot.
     func runGuestTasks() async {
         let tasks = GuestTasks.load(bundle)
-        guard !tasks.isEmpty, !restoredFromSuspend, !recovery, !withoutData, cfg.network.mode == .nat else { return }
+        guard !tasks.isEmpty, !restoredFromSuspend, !recovery, !withoutData, GuestSSH.supported(cfg) else { return }
         log("guest steps pending: \(tasks.names.joined(separator: ", ")); waiting for the guest")
         let deadline = Date().addingTimeInterval(15 * 60)
         while Date() < deadline, state == "running" || state == "paused" {
-            if let ssh = guestSSH(), GuestNet.isPortOpen(ssh.host, port: 22), let creds = try? Credentials.load(bundle) {
+            if let ssh = guestSSH(), ssh.isUp(), let creds = try? Credentials.load(bundle) {
                 let script = tasks.script(cfg)
                 let r = await Task.detached { try? ssh.runAsRoot(script: script, password: creds.password) }.value
                 guard let r else { try? await Task.sleep(for: .seconds(10)); continue }   // sshd up before accounts: retry
@@ -323,7 +332,7 @@ final class VMHost: NSObject, NSWindowDelegate {
     func status() -> HostStatus {
         HostStatus(name: cfg.name, state: state, pausedReason: pausedReason, mode: currentMode.rawValue,
                    inputMode: inputMode.rawValue, windowVisible: window?.isVisible ?? false, pid: getpid(), startedAt: startedAt,
-                   restoredFromSuspend: restoredFromSuspend, ip: GuestNet.ipAddress(forMAC: cfg.network.mac),
+                   restoredFromSuspend: restoredFromSuspend, ip: guestIP(),
                    cpu: cfg.cpu, memory: cfg.memory.description,
                    display: "\(cfg.display.width)x\(cfg.display.height)@\(cfg.display.ppi)", storage: lastHealth)
     }

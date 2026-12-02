@@ -456,7 +456,7 @@ extension VMHost {
     /// handling of ⌘V on a busy host and lost the paste.
     func paste(_ text: String) async throws {
         guard let ssh = guestSSH() else {
-            throw VMacError(.guestUnreachable, "can't type \"\(text)\": it needs the guest clipboard, which needs SSH (network: nat)")
+            throw VMacError(.guestUnreachable, "can't type \"\(text)\": it needs the guest clipboard, which needs SSH (network: vmac or nat)")
         }
         let set = await Task.detached { try? ssh.run("LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 pbcopy", input: Data(text.utf8)) }.value
         guard set?.status == 0 else { throw VMacError(.guestUnreachable, "couldn't set the guest clipboard: \(set?.stderr ?? "SSH failed")") }
@@ -466,9 +466,14 @@ extension VMHost {
     }
 
     func guestSSH() -> GuestSSH? {
-        guard cfg.network.mode == .nat, let ip = GuestNet.ipAddress(forMAC: cfg.network.mac),
-              let creds = try? Credentials.load(bundle) else { return nil }
-        return GuestSSH(bundle: bundle, host: ip, username: creds.username)
+        guard let creds = try? Credentials.load(bundle) else { return nil }
+        return GuestSSH.endpoint(bundle, cfg, username: creds.username)
+    }
+
+    /// The guest's address as status shows it (with `network: vmac`, once it took its DHCP lease).
+    func guestIP() -> String? {
+        if let r = runner?.router { return r.status().leased ? NetRouter.guestIP.description : nil }
+        return cfg.network.mode == .nat ? GuestNet.ipAddress(forMAC: cfg.network.mac) : nil
     }
 
     // MARK: batch

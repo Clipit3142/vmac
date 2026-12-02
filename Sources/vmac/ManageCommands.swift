@@ -112,6 +112,10 @@ struct ConfigCmd: ParsableCommand {
                     if !live.hasPrefix("note:") { changed.removeAll { $0.hasPrefix("shares") } }
                     Output.err(live.hasPrefix("note:") ? live : "shared folders: \(live)")
                 }
+                if changed.contains(where: ConfigRules.isLiveNetwork), let live = NetSync.push(b, new.network, running: cfg) {
+                    if !live.hasPrefix("note:") { changed.removeAll(where: ConfigRules.isLiveNetwork) }
+                    Output.err(live.hasPrefix("note:") ? live : "network: \(live)")
+                }
                 ConfigRules.notes(changed: changed, running: b.runningPID != nil, suspended: b.hasSavedState)
                     .forEach { Output.err("note: \($0)") }
                 print("saved")
@@ -558,7 +562,7 @@ struct Doctor: AsyncParsableCommand {
             add("installer", cached.isEmpty ? nil : true, cached.isEmpty ? "none cached (vmac create downloads ~26G)" : cached.map { "\($0.build) on \($0.drive.name)" }.joined(separator: ", "))
             let running = RunningVMs.count()
             add("running VMs", running < Caps.maxRunningVMs ? true : nil, "\(running) of \(Caps.maxRunningVMs) allowed")
-            add("networking", nil, "NAT: guests can reach this Mac's network services and LAN; use network none for isolation (vmac router planned)")
+            add("networking", true, "new VMs use vmac's router: internet yes, this Mac and the LAN only if allowed (`vmac net`); network nat lets a guest reach both")
 
             if globals.json { Output.json(checks); return }
             for c in checks {
