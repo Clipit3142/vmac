@@ -1,83 +1,160 @@
+import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 import VMacCore
 
 /// The drives a VM puts new disks on, highest priority first (`storage.drives`, `vmac disk drives`).
-/// Drag a row (or use its arrows) to rank it; the sort buttons write an order you can then rearrange.
-/// An empty list means automatic: the storage pool, fastest first.
+/// Grab a card (the ≡ handle shows where) and move it up or down: it follows the pointer and the others
+/// slide out of its way. Arrows, sort buttons, Add and remove animate the same way. An empty list means
+/// automatic: the storage pool, fastest first.
 struct DriveRankList: View {
     @Binding var refs: [DriveRef]
     /// Every mounted drive.
     let drives: [Drive]
     /// What automatic means right now (the pool, fastest first).
     let automatic: [Drive]
-    @State private var targeted: String?
+
+    @State private var dragKey: String?
+    @State private var dragOffset: CGFloat = 0
+    @State private var lastTarget: Int?
+
+    static let cardHeight: CGFloat = 72
+    static let spacing: CGFloat = 8
+    var step: CGFloat { Self.cardHeight + Self.spacing }
+    let motion = Animation.spring(response: 0.32, dampingFraction: 0.82)
 
     var isCustom: Bool { !refs.isEmpty }
     var shown: [DriveRef] { isCustom ? refs : automatic.map(DriveRef.init) }
-    var others: [Drive] {
-        DriveSort.speed.sorted(drives).filter { d in !shown.contains { $0.refers(to: d) } }
-    }
+    var others: [Drive] { DriveSort.speed.sorted(drives).filter { d in !shown.contains { $0.refers(to: d) } } }
 
     var body: some View {
         Group {
-            Toggle(isOn: Binding(get: { isCustom }, set: { refs = $0 ? automatic.map(DriveRef.init) : [] })) {
+            Toggle(isOn: Binding(get: { isCustom }, set: { on in withAnimation(motion) { refs = on ? automatic.map(DriveRef.init) : [] } })) {
                 Text("Choose and rank drives")
-                Text(isCustom ? "New disks go on drive 1 while it has room, then drive 2, and so on."
-                              : "Automatic: every drive in the storage pool, fastest first.")
+                Text(isCustom ? "New disks go on drive 1 while it has room, then drive 2, and so on. Drag a drive to change its place."
+                              : "Automatic: every drive in the storage pool, fastest first. Drag or sort to choose your own order.")
             }
             HStack(spacing: 6) {
                 Text("Sort by").foregroundStyle(.secondary)
                 ForEach(DriveSort.allCases, id: \.self) { by in
-                    Button(by.title) { sort(by) }
-                        .help("Order the drives by \(by.title.lowercased()) (you can rearrange them afterwards)")
+                    Button(by.title) { withAnimation(motion) { sort(by) } }
+                        .help("Order the drives by \(by.title.lowercased()); you can rearrange them afterwards")
                 }
                 Spacer()
             }
             .controlSize(.small)
-            ForEach(Array(shown.enumerated()), id: \.element) { i, ref in
-                let d = ref.resolve(in: drives)
-                DriveCard(rank: i + 1, ref: ref, drive: d, dimmed: !isCustom) {
-                    if isCustom {
-                        HStack(spacing: 2) {
-                            Button { move(i, by: -1) } label: { Image(systemName: "chevron.up") }
-                                .disabled(i == 0).help("Higher priority")
-                            Button { move(i, by: 1) } label: { Image(systemName: "chevron.down") }
-                                .disabled(i == shown.count - 1).help("Lower priority")
-                            Button { refs.remove(at: i) } label: { Image(systemName: "minus.circle") }
-                                .disabled(refs.count == 1).help("Don't put new disks here (disks already on it stay)")
-                            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).padding(.leading, 6)
-                                .accessibilityHidden(true)
-                        }
-                        .buttonStyle(.borderless)
-                    }
+            ranked
+            ForEach(others, id: \.volumeUUID) { d in
+                DriveCard(rank: nil, ref: DriveRef(d), drive: d, style: .unused) {
+                    Button("Add") { withAnimation(motion) { add(d) } }
+                        .disabled(d.diskProblem() != nil)
+                        .help(d.diskProblem().map { "Can't hold VM disks: \($0)" } ?? "Use this drive for new disks (last in the order)")
                 }
-                .overlay(alignment: .top) {
-                    if targeted == key(ref) { Rectangle().fill(Color.accentColor).frame(height: 2).offset(y: -5) }
-                }
-                .draggable(key(ref)) { DriveCard(rank: i + 1, ref: ref, drive: d, dimmed: false) { EmptyView() }.frame(width: 360).padding(8) }
-                .dropDestination(for: String.self) { items, _ in
-                    guard let k = items.first else { return false }
-                    drop(k, before: i)
-                    return true
-                } isTargeted: { targeted = $0 ? key(ref) : (targeted == key(ref) ? nil : targeted) }
-                .accessibilityAction(named: "Move up") { move(i, by: -1) }
-                .accessibilityAction(named: "Move down") { move(i, by: 1) }
-            }
-            if !others.isEmpty {
-                ForEach(others, id: \.volumeUUID) { d in
-                    DriveCard(rank: nil, ref: DriveRef(d), drive: d, dimmed: true) {
-                        Button("Add") { add(d) }
-                            .disabled(d.diskProblem() != nil)
-                            .help(d.diskProblem().map { "Can't hold VM disks: \($0)" } ?? "Use this drive for new disks (last in the order)")
-                    }
-                    .draggable(key(DriveRef(d))) { DriveCard(rank: nil, ref: DriveRef(d), drive: d, dimmed: false) { EmptyView() }.frame(width: 360).padding(8) }
-                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
             Text("Existing disks stay where they are; Move Disks To… moves them. Drives that aren't connected are skipped.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
+
+    /// The ranked cards in one stack, so a dragged card can move over the others.
+    var ranked: some View {
+        let list = shown
+        let source = dragKey.flatMap { k in list.firstIndex { key($0) == k } }
+        let target = source.map { target(from: $0, count: list.count) }
+        return VStack(spacing: Self.spacing) {
+            ForEach(Array(list.enumerated()), id: \.element) { i, ref in
+                let dragging = i == source
+                DriveCard(rank: rank(of: i, source: source, target: target), ref: ref, drive: ref.resolve(in: drives),
+                          style: dragging ? .lifted : (isCustom ? .ranked : .automatic)) {
+                    HStack(spacing: 2) {
+                        Button { withAnimation(motion) { move(i, by: -1) } } label: { Image(systemName: "chevron.up") }
+                            .disabled(i == 0).help("Higher priority")
+                        Button { withAnimation(motion) { move(i, by: 1) } } label: { Image(systemName: "chevron.down") }
+                            .disabled(i == list.count - 1).help("Lower priority")
+                        if isCustom {
+                            Button { withAnimation(motion) { _ = refs.remove(at: i) } } label: { Image(systemName: "minus.circle") }
+                                .disabled(refs.count == 1).help("Don't put new disks here (disks already on it stay)")
+                        }
+                        Image(systemName: "line.3.horizontal")
+                            .font(.title3).foregroundStyle(dragging ? .primary : .secondary)
+                            .frame(width: 28, height: 44)
+                            .contentShape(Rectangle())
+                            .pointerStyle(dragging ? .grabActive : .grabIdle)
+                            .help("Drag to change the order")
+                            .accessibilityHidden(true)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .frame(height: Self.cardHeight)
+                .offset(y: offset(of: i, source: source, target: target))
+                .zIndex(dragging ? 1 : 0)
+                // The dragged card follows the pointer exactly; the others glide.
+                .animation(dragging ? nil : motion, value: target)
+                .gesture(drag(ref, index: i, count: list.count))
+                .accessibilityAction(named: "Move up") { withAnimation(motion) { move(i, by: -1) } }
+                .accessibilityAction(named: "Move down") { withAnimation(motion) { move(i, by: 1) } }
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: dragging
+
+    func drag(_ ref: DriveRef, index i: Int, count: Int) -> some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { g in
+                if dragKey == nil {
+                    customize()
+                    dragKey = key(ref)
+                    lastTarget = i
+                }
+                // Keep the card within the list, with a little give at the ends.
+                let lo = -CGFloat(i) * step - step / 3, hi = CGFloat(count - 1 - i) * step + step / 3
+                dragOffset = min(hi, max(lo, g.translation.height))
+                let t = target(from: i, count: count)
+                if t != lastTarget {
+                    lastTarget = t
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                }
+            }
+            .onEnded { _ in
+                guard let k = dragKey, let s = refs.firstIndex(where: { key($0) == k }) else { endDrag(); return }
+                let t = target(from: s, count: refs.count)
+                // Moving the item and dropping the offset in one animated change lands it from where it is.
+                withAnimation(motion) {
+                    let r = refs.remove(at: s)
+                    refs.insert(r, at: t)
+                    endDrag()
+                }
+            }
+    }
+
+    func endDrag() { dragKey = nil; dragOffset = 0; lastTarget = nil }
+
+    func target(from s: Int, count: Int) -> Int {
+        min(count - 1, max(0, s + Int((dragOffset / step).rounded())))
+    }
+
+    /// Where a card sits while another is dragged from `source` toward `target`.
+    func offset(of i: Int, source: Int?, target: Int?) -> CGFloat {
+        guard let s = source, let t = target else { return 0 }
+        if i == s { return dragOffset }
+        if s < t, i > s, i <= t { return -step }
+        if s > t, i >= t, i < s { return step }
+        return 0
+    }
+
+    /// The rank a card will have if the drag ends now.
+    func rank(of i: Int, source: Int?, target: Int?) -> Int {
+        guard let s = source, let t = target else { return i + 1 }
+        if i == s { return t + 1 }
+        if s < t, i > s, i <= t { return i }
+        if s > t, i >= t, i < s { return i + 2 }
+        return i + 1
+    }
+
+    // MARK: editing
 
     func key(_ r: DriveRef) -> String { r.uuid ?? "name:" + r.name }
 
@@ -102,25 +179,16 @@ struct DriveRankList: View {
         guard d.diskProblem() == nil, !refs.contains(where: { $0.refers(to: d) }) else { return }
         refs.append(DriveRef(d))
     }
-
-    /// A row dropped onto row `i`: it takes that place (a drive from "not used" joins the list there).
-    func drop(_ k: String, before i: Int) {
-        customize()
-        if let from = refs.firstIndex(where: { key($0) == k }) {
-            let r = refs.remove(at: from)
-            refs.insert(r, at: min(i, refs.count))
-        } else if let d = drives.first(where: { key(DriveRef($0)) == k }), d.diskProblem() == nil {
-            refs.insert(DriveRef(d), at: min(i, refs.count))
-        }
-    }
 }
 
 /// One drive: rank, name, kind, speed, capacity and how full it is.
 struct DriveCard<Controls: View>: View {
+    enum Style { case ranked, automatic, lifted, unused }
+
     let rank: Int?
     let ref: DriveRef
     let drive: Drive?
-    let dimmed: Bool
+    let style: Style
     @ViewBuilder let controls: () -> Controls
 
     var icon: String {
@@ -132,26 +200,28 @@ struct DriveCard<Controls: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
-                Circle().fill(rank == nil ? Color.secondary.opacity(0.15) : Color.accentColor.opacity(dimmed ? 0.35 : 1))
+                Circle().fill(rank == nil ? Color.secondary.opacity(0.15) : Color.accentColor.opacity(style == .automatic ? 0.45 : 1))
                 Text(rank.map(String.init) ?? "–").font(.callout.weight(.semibold).monospacedDigit())
                     .foregroundStyle(rank == nil ? Color.secondary : Color.white)
+                    .contentTransition(.numericText())
             }
-            .frame(width: 24, height: 24)
+            .frame(width: 26, height: 26)
             .accessibilityHidden(true)
-            Image(systemName: icon).font(.title2).frame(width: 28).foregroundStyle(drive == nil ? .red : .secondary)
+            Image(systemName: icon).font(.title2).frame(width: 30).foregroundStyle(drive == nil ? .red : .secondary)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(drive?.name ?? ref.name).fontWeight(.medium)
                     if let d = drive { Text("\(d.kindLabel) · \(d.fileSystem.uppercased())").font(.caption).foregroundStyle(.secondary) }
                 }
+                .lineLimit(1)
                 if let d = drive {
                     ProgressView(value: Double(d.total.bytes - min(d.total.bytes, d.available.bytes)), total: Double(max(1, d.total.bytes)))
                         .frame(maxWidth: 260)
                         .tint(d.usable < .gib(20) ? .orange : .accentColor)
                         .accessibilityLabel("Space used")
-                    Text("\(d.usable.description) usable of \(d.total.description) · \(d.speedLabel)")
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                    if let p = d.diskProblem() { Text("Can't hold VM disks: \(p)").font(.caption).foregroundStyle(.orange) }
+                    Text(d.diskProblem().map { "Can't hold VM disks: \($0)" } ?? "\(d.usable.description) usable of \(d.total.description) · \(d.speedLabel)")
+                        .font(.caption).monospacedDigit().lineLimit(1)
+                        .foregroundStyle(d.diskProblem() == nil ? Color.secondary : Color.orange)
                 } else {
                     Text("Not connected; skipped until it is").font(.caption).foregroundStyle(.red)
                 }
@@ -159,10 +229,23 @@ struct DriveCard<Controls: View>: View {
             Spacer(minLength: 8)
             controls()
         }
-        .padding(.vertical, 2)
-        .opacity(dimmed && rank == nil ? 0.8 : 1)
+        .padding(.horizontal, style == .unused ? 0 : 10)
+        .padding(.vertical, style == .unused ? 2 : 0)
+        .frame(maxHeight: .infinity)
+        .background {
+            if style != .unused {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(style == .lifted ? AnyShapeStyle(.background) : AnyShapeStyle(.quaternary.opacity(0.6)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(style == .lifted ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1))
+                    .shadow(color: .black.opacity(style == .lifted ? 0.28 : 0), radius: style == .lifted ? 12 : 0, y: style == .lifted ? 6 : 0)
+            }
+        }
+        .scaleEffect(style == .lifted ? 1.025 : 1)
+        .animation(.spring(response: 0.25, dampingFraction: 0.75), value: style == .lifted)
+        .opacity(style == .unused ? 0.85 : 1)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(rank.map { "Priority \($0): \(drive?.name ?? ref.name)" } ?? "Not used: \(drive?.name ?? ref.name)")
     }
 }

@@ -228,9 +228,14 @@ sparse files or clones, so they can only hold the **IPSW cache**, never VM disks
 - `create --drives A,B` saves its order; `--drive-order speed|free|capacity|name` sorts first. `vmac disk drives`
   shows the list (`--all` adds unused drives) and edits it: `set`, `add [--at N]`, `remove`, `move --to N`,
   `sort`, `auto`. Sorting writes the order once; it is not a live rule.
+- Speed: a `vmac storage bench` measurement when there is one; otherwise, for Apple internal SSDs, a typical
+  figure for the chip and capacity (`AppleSSD`, from published Blackmagic results; e.g. M2 256G about 1,580 MB/s
+  because it has one NAND package, M5 about 6,300+), which also feeds the speed ranking. Measured on this
+  M2 MacBook Air 512G: 3,143 MB/s read, 1,040 write, 13,565 random IOPS (the disk was nearly full).
 - Settings window: a ranked drive list (Storage tab; Hardware step of New VM) with drag and drop, arrow buttons
   (and VoiceOver actions), sort buttons, and per drive its kind, file system, speed (measured or estimated),
-  capacity, usable space and a usage bar.
+  capacity, usable space and a usage bar. Dragging moves the card itself (lifted, following the pointer) while
+  the others spring out of its way and the rank badges update live; trackpad haptics mark each new slot.
 
 ### As built (P9)
 - **Guest steps** (`.vmac/guest-tasks.json`): format new data disks, grow containers, re-apply setup (host

@@ -222,6 +222,21 @@ import Testing
         #expect(p.data.map(\.drive.name) == ["fast", "big"])
     }
 
+    @Test func appleSSDEstimates() {
+        let m2 = AppleSSD.estimate(chip: "Apple M2", capacity: .gib(460))
+        #expect(m2?.basis == "typical M2 512G")
+        #expect(AppleSSD.estimate(chip: "Apple M2", capacity: .gib(228))!.readMBps < 2_000)   // one NAND package
+        #expect(AppleSSD.estimate(chip: "Apple M4 Pro", capacity: .gib(931))?.basis == "typical M4 Pro 1T+")
+        #expect(AppleSSD.estimate(chip: "Apple M9 Max", capacity: .gib(460))?.basis == "typical M5 Max 512G")   // newer than the table
+        #expect(AppleSSD.estimate(chip: "Intel Core i7", capacity: .gib(460)) == nil)
+        // An estimate ranks like a measurement; a real measurement wins.
+        var d = drive("Macintosh HD", internal: true, free: 300)
+        d.estimate = m2
+        #expect(d.score == m2!.asBench.score && d.speedLabel.contains("typical M2 512G"))
+        d.bench = BenchResult(seqWriteMBps: 1000, seqReadMBps: 3000, randomReadIOPS: 13000, measuredAt: Date())
+        #expect(d.speedLabel.hasSuffix("(measured)"))
+    }
+
     @Test func benchmarkOverridesBusGuess() {
         let usb = drive("usb", internal: false, free: 100, score: 2000)
         #expect(usb.score > drive("plain", internal: false, free: 100).score)

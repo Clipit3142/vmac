@@ -22,6 +22,8 @@ public struct Drive: Sendable, Equatable {
     public var available: ByteSize
     public var ownersEnabled: Bool
     public var bench: BenchResult?
+    /// Typical speed of this Mac's internal Apple SSD (`AppleSSD`), when it hasn't been measured.
+    public var estimate: AppleSSD.Estimate? = nil
 
     public var isAPFS: Bool { fileSystem == "apfs" }
 
@@ -39,6 +41,7 @@ public struct Drive: Sendable, Equatable {
     /// Higher is faster. Benchmarks win over guesses from bus type.
     public var score: Int {
         if let b = bench { return b.score }
+        if let e = estimate { return e.asBench.score }
         switch (isInternal, medium) {
         case (true, .ssd), (true, .unknown): return 1000
         case (_, .hdd): return 100
@@ -121,6 +124,10 @@ public enum DriveScanner {
                 ownersEnabled: owners,
                 bench: bench[uuid]
             ))
+            // Apple's internal SSD: a typical speed for this chip and size until it's measured.
+            if drives[drives.count - 1].isInternal, path == "/" || (da.mediaName ?? "").uppercased().contains("APPLE SSD") {
+                drives[drives.count - 1].estimate = AppleSSD.estimate(chip: AppleSSD.hostChip, capacity: drives[drives.count - 1].total)
+            }
         }
         return drives
     }
@@ -447,13 +454,19 @@ extension StoragePool {
 extension Drive {
     /// Measured speed (`vmac storage bench`), or a guess from the bus.
     public var speedLabel: String {
-        if let b = bench { return "\(Int(b.seqReadMBps)) MB/s read, \(Int(b.seqWriteMBps)) write" }
+        if let b = bench { return "\(Self.mbps(b.seqReadMBps)) read, \(Self.mbps(b.seqWriteMBps)) write (measured)" }
+        if let e = estimate { return "~\(Self.mbps(e.readMBps)) read, ~\(Self.mbps(e.writeMBps)) write (\(e.basis))" }
         switch score {
         case 1000...: return "fastest (estimate)"
         case 800...: return "fast (estimate)"
         case 400...: return "medium (estimate)"
         default: return "slow (estimate)"
         }
+    }
+
+    static func mbps(_ v: Double) -> String {
+        let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 0
+        return (f.string(from: NSNumber(value: v.rounded())) ?? "\(Int(v))") + " MB/s"
     }
 
     /// Why this drive can't hold VM disks, or nil if it can.
@@ -479,6 +492,7 @@ public struct DriveInfo: Codable, Sendable, Equatable {
     public var speed: String?
     public var speedScore: Int?
     public var measured: Bool
+    public var estimated: Bool
     public var problem: String?      // can't hold VM disks: why
 
     public init(rank: Int?, ref: DriveRef, drive: Drive?) {
@@ -494,6 +508,7 @@ public struct DriveInfo: Codable, Sendable, Equatable {
         speed = drive?.speedLabel
         speedScore = drive?.score
         measured = drive?.bench != nil
+        estimated = drive?.bench == nil && drive?.estimate != nil
         problem = drive == nil ? "not connected" : drive!.diskProblem()
     }
 
