@@ -35,8 +35,9 @@ struct Clone: AsyncParsableCommand {
             let t0 = Date()
             let srcName = (try? src.loadConfig().name) ?? source
             if !globals.json { Output.err("cloning \(srcName)\(snapshot.map { " (snapshot \($0))" } ?? "") to \(name)…") }
-            let b = try Cloner(log: { if !globals.json { Output.err($0) } }).clone(r)
-            guard !dryRun else { return }
+            let dry = DryRunLog(json: globals.json && dryRun)
+            let b = try Cloner(log: { if dryRun { dry.add($0) } else if !globals.json { Output.err($0) } }).clone(r)
+            guard !dryRun else { return dry.finish() }
             if globals.json { Output.json(["path": b.root.path, "name": name, "source": srcName]); return }
             print("""
             cloned \(srcName) to \(name) in \(Int(Date().timeIntervalSince(t0).rounded())) s: \(b.root.path)
@@ -50,7 +51,7 @@ struct Clone: AsyncParsableCommand {
 /// `vmac create <name> --from <vm>[:<snapshot>]`: a clone with some create options applied on top.
 enum CreateFrom {
     @MainActor
-    static func run(_ c: Create, from: String) throws -> VMBundle {
+    static func run(_ c: Create, from: String, log: @escaping @MainActor (String) -> Void = { Output.err($0) }) throws -> VMBundle {
         var unsupported: [String] = []
         if c.macos != "latest" { unsupported.append("--macos") }
         if c.password != nil { unsupported.append("--password") }
@@ -83,15 +84,15 @@ enum CreateFrom {
         if let d = c.disk, d < srcCfg.storage.boot.size {
             throw VMacError(.usage, "\(srcCfg.name)'s boot disk is \(srcCfg.storage.boot.size); a clone can't be smaller")
         }
-        let cloner = Cloner(log: { Output.err($0) })
+        let cloner = Cloner(log: log)
         // Check the changed settings against the caps before copying anything.
         var preview = try cloner.plan(r).config
         try apply(c, to: &preview)
         let check = ConfigRules.validate(preview, against: preview, caps: Caps(host: .current(), memoryInUse: RunningVMs.memoryInUse()))
         if let e = check.errors.first { throw e.asError }
-        check.warnings.forEach { Output.err("warning: \($0)") }
+        check.warnings.forEach { log("warning: \($0)") }
         if c.dryRun {
-            Output.err("dry run: would clone \(srcCfg.name)\(snap.map { " (snapshot \($0))" } ?? "") to \(r.parent.appendingPathComponent(c.name).path) with \(preview.cpu) CPU, \(preview.memory) RAM, \(preview.display.width)x\(preview.display.height)@\(preview.display.ppi)")
+            log("dry run: would clone \(srcCfg.name)\(snap.map { " (snapshot \($0))" } ?? "") to \(r.parent.appendingPathComponent(c.name).path) with \(preview.cpu) CPU, \(preview.memory) RAM, \(preview.display.width)x\(preview.display.height)@\(preview.display.ppi)")
             _ = try cloner.clone(r)
             return VMBundle(root: r.parent.appendingPathComponent(c.name))
         }
@@ -140,5 +141,25 @@ enum CreateFrom {
         if let v = c.appearance { cfg.guest.appearance = v }
         for o in c.override { try cfg.overrides.enable(o) }
         cfg.relabelProfile()
+    }
+}
+
+/// What a `--dry-run` would do: printed as it happens, or under --json collected into one
+/// `{message, warnings, notes}` object.
+@MainActor
+final class DryRunLog {
+    let json: Bool
+    private var lines: [String] = []
+    init(json: Bool) { self.json = json }
+
+    func add(_ line: String) { json ? lines.append(line) : Output.err(line) }
+
+    func finish() {
+        guard json else { return }
+        func strip(_ p: String, _ s: String) -> String? { s.hasPrefix(p) ? String(s.dropFirst(p.count)) : nil }
+        let message = lines.last { $0.hasPrefix("dry run: ") }.map { String($0.dropFirst(9)) } ?? "dry run: nothing to do"
+        let warnings = lines.compactMap { strip("warning: ", $0) }
+        let notes = lines.filter { !$0.hasPrefix("dry run: ") && !$0.hasPrefix("warning: ") }.map { (strip("note: ", $0) ?? $0).trimmingCharacters(in: .whitespaces) }
+        Output.done(true, message, warnings: warnings, notes: notes, details: ["dryRun": "true"])
     }
 }

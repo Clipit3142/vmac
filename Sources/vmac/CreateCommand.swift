@@ -61,8 +61,9 @@ struct Create: AsyncParsableCommand {
         try await handle(json: globals.json) {
             if let f = from {
                 let t0 = Date()
-                let b = try CreateFrom.run(self, from: f)
-                guard !dryRun else { return }
+                let dry = DryRunLog(json: globals.json && dryRun)
+                let b = try CreateFrom.run(self, from: f, log: { dryRun ? dry.add($0) : Output.err($0) })
+                guard !dryRun else { return dry.finish() }
                 if globals.json { Output.json(["path": b.root.path, "name": name]); return }
                 print("""
                 created \(name) from \(f) in \(Int(Date().timeIntervalSince(t0).rounded())) s: \(b.root.path)
@@ -104,8 +105,9 @@ struct Create: AsyncParsableCommand {
             for o in override { try req.overrides.enable(o) }
 
             let started = Date()
-            let bundle = try await Creator(log: { Output.err($0) }).create(req)
-            guard !dryRun else { return }
+            let dry = DryRunLog(json: globals.json && dryRun)
+            let bundle = try await Creator(log: { dryRun ? dry.add($0) : Output.err($0) }).create(req)
+            guard !dryRun else { return dry.finish() }
             let mins = Int(Date().timeIntervalSince(started) / 60)
             if globals.json {
                 Output.json(["path": bundle.root.path, "name": name])
