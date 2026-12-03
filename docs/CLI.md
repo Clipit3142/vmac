@@ -1416,7 +1416,7 @@ Show or change a VM's settings.
 vmac config <subcommand>
 ```
 
-Subcommands: [`show`](#vmac-config-show), [`get`](#vmac-config-get), [`set`](#vmac-config-set), [`edit`](#vmac-config-edit), [`apply`](#vmac-config-apply).
+Subcommands: [`show`](#vmac-config-show), [`keys`](#vmac-config-keys), [`get`](#vmac-config-get), [`set`](#vmac-config-set), [`edit`](#vmac-config-edit), [`apply`](#vmac-config-apply).
 
 ### `vmac config show`
 
@@ -1428,6 +1428,28 @@ vmac config show [options]
 
 | Argument | Description |
 |---|---|
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+### `vmac config keys`
+
+List the settings `config set` takes, with their values and what they accept.
+
+```
+vmac config keys [<filter>] [options]
+```
+
+```text
+vmac config keys                 every setting
+vmac config keys network         settings starting with network
+vmac config keys network.mode    one setting in detail
+vmac config keys --all           also those fixed at creation
+```
+
+| Argument | Description |
+|---|---|
+| `<filter>` | Only settings starting with this. |
+| `--all` | Include settings fixed at creation. |
 | `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
 | `--json` | Machine-readable JSON output. |
 

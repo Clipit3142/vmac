@@ -126,3 +126,71 @@ import Testing
         #expect(RegionCatalog.keyboardLayouts.contains("U.S."))
     }
 }
+
+/// `vmac config keys` / `config set` checking (ConfigKeys): the catalog must match VMConfig.
+@Suite struct ConfigKeysTests {
+    /// A config with every optional value filled, so every key vmac.json can hold is encoded.
+    static var full: VMConfig {
+        var c = VMConfig(name: "x")
+        c.macos.version = "27.2"; c.macos.build = "27C1"
+        c.storage.boot.label = "Boot"; c.storage.boot.path = "boot.img"; c.storage.boot.volumeUUID = "V"
+        c.network.bridgeInterface = "en0"
+        c.region.hostname = "box"
+        return c
+    }
+
+    static func leaves(_ v: Any, _ prefix: String, into out: inout [String]) {
+        if let d = v as? [String: Any] {
+            for (k, x) in d { leaves(x, prefix.isEmpty ? k : prefix + "." + k, into: &out) }
+        } else { out.append(prefix) }
+    }
+
+    @Test func catalogCoversEveryKey() throws {
+        let obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Self.full)) as! [String: Any]
+        var keys: [String] = []
+        Self.leaves(obj, "", into: &keys)
+        let missing = keys.filter { ConfigKeys.find($0) == nil }.sorted()
+        #expect(missing.isEmpty, "add to ConfigKeys.all: \(missing)")
+        let stale = ConfigKeys.all.map(\.key).filter { k in !keys.contains { $0 == k } }
+        #expect(stale.isEmpty, "no longer in VMConfig: \(stale)")
+    }
+
+    @Test func everyChoiceDecodes() throws {
+        for c in ConfigKeys.all where c.kind == .choice && c.key != "performance.profile" {
+            for choice in c.choices {
+                var obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(VMConfig(name: "x"))) as! [String: Any]
+                let parts = c.key.split(separator: ".").map(String.init)
+                if parts.count == 1 { obj[parts[0]] = choice } else {
+                    var inner = obj[parts[0]] as! [String: Any]; inner[parts[1]] = choice; obj[parts[0]] = inner
+                }
+                #expect(throws: Never.self, "\(c.key)=\(choice)") {
+                    try JSONDecoder().decode(VMConfig.self, from: JSONSerialization.data(withJSONObject: obj))
+                }
+            }
+        }
+    }
+
+    @Test func checkExplainsBadValues() throws {
+        #expect(try ConfigKeys.check("network.mode", "NAT") == "nat")
+        #expect(try ConfigKeys.check("audio.output", "on") == "true")
+        #expect(try ConfigKeys.check("pointer", "Absolute, trackpad") == "absolute,trackpad")
+        #expect(try ConfigKeys.check("memory", "6G") == "6G")
+        #expect(try ConfigKeys.check("storage.data.0.label", "x") == "x")
+        func message(_ k: String, _ v: String) -> String {
+            do { _ = try ConfigKeys.check(k, v); return "" } catch { return "\(error)" }
+        }
+        #expect(message("network.mode", "bogus").hasPrefix("network.mode must be one of vmac, nat, none or bridged"))
+        #expect(message("audio.output", "maybe").hasPrefix("audio.output must be true or false"))
+        #expect(message("cpu", "four").hasPrefix("cpu must be a whole number"))
+        #expect(message("storage.drives", "a").contains("vmac disk drives"))
+        #expect(message("user.username", "bob").contains("fixed"))
+        #expect(message("nope", "1").hasPrefix("no setting 'nope'"))
+    }
+
+    @Test func suggestsNearKeys() {
+        #expect(ConfigKeys.suggestions(for: "mode").contains("network.mode"))
+        #expect(ConfigKeys.suggestions(for: "network.mdoe").first == "network.mode")
+        #expect(ConfigKeys.suggestions(for: "stopaction") == ["performance.stopAction"])
+        #expect(ConfigKeys.suggestions(for: "display").allSatisfy { $0.hasPrefix("display.") })
+    }
+}

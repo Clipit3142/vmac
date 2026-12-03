@@ -21,7 +21,7 @@ public enum ConfigRules {
 
     public static func guardEditable(_ key: String) throws {
         if isCreateOnly(key) { throw VMacError(.usage, "'\(key)' is fixed when the VM is created") }
-        if isDiskSize(key) { throw VMacError(.usage, "disk sizes change with `vmac disk grow` (coming in a later version)") }
+        if isDiskSize(key) { throw VMacError(.usage, "'\(key)' isn't changed with `config set`", hint: "use `vmac disk grow`") }
     }
 
     /// When a changed setting takes effect.

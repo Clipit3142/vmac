@@ -42,6 +42,7 @@ vmac logs -f                        # follow the host process log
 vmac reset                          # wipe back to the freshly created state
 vmac snapshot create before-test    # instant APFS snapshot (VM stopped)
 vmac config set memory=6G cpu=4     # applies on next start; caps checked
+vmac config keys network            # every setting: its value, what it accepts, when it applies
 vmac net allow github.com           # network rules (new VMs reach the internet, not this Mac or the LAN)
 vmac config apply                   # re-apply region and guest defaults to the running VM
 vmac delete                         # remove disks, snapshots, password

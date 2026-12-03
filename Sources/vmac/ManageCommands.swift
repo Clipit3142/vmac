@@ -10,7 +10,7 @@ import VMacPrivate
 struct ConfigCmd: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "config", abstract: "Show or change a VM's settings.",
-        subcommands: [Show.self, Get.self, Set.self, Edit.self, Apply.self], defaultSubcommand: Show.self)
+        subcommands: [Show.self, Keys.self, Get.self, Set.self, Edit.self, Apply.self], defaultSubcommand: Show.self)
 
     struct Apply: ParsableCommand {
         static let configuration = CommandConfiguration(
@@ -44,6 +44,91 @@ struct ConfigCmd: ParsableCommand {
         func run() throws { try runSync(json: globals.json) { Output.json(try globals.bundle().loadConfig()) } }
     }
 
+    struct KeyRow: Encodable {
+        var key: String
+        var value: String?
+        var kind: String
+        var choices: [String]?
+        var applies: String
+        var help: String
+        var command: String?
+    }
+
+    struct Keys: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "List the settings `config set` takes, with their values and what they accept.",
+            discussion: """
+            vmac config keys                 every setting
+            vmac config keys network         settings starting with network
+            vmac config keys network.mode    one setting in detail
+            vmac config keys --all           also those fixed at creation
+            """)
+        @Argument(help: "Only settings starting with this.") var filter: String?
+        @Flag(help: "Include settings fixed at creation.") var all = false
+        @OptionGroup var globals: Globals
+
+        func run() throws {
+            try runSync(json: globals.json) {
+                let obj = try ConfigEditor.object(try globals.bundle().loadConfig())
+                let f = filter.map { $0 == "profile" ? "performance.profile" : $0 }
+                let exact = f.flatMap { ConfigKeys.find($0) }
+                let keys = ConfigKeys.all.filter { c in
+                    if let e = exact { return c.key == e.key }
+                    if let f, !(c.key == f || c.key.hasPrefix(f + ".") || c.key.hasPrefix(f)) { return false }
+                    return all || c.kind != .fixed || f != nil
+                }
+                if keys.isEmpty, let f { throw ConfigKeys.unknownKey(f) }
+                let rows = keys.map { c in
+                    KeyRow(key: c.key, value: Self.show(ConfigEditor.get(obj, path: c.key), key: c.key), kind: c.kind.rawValue,
+                           choices: c.choices.isEmpty ? nil : c.choices, applies: Self.applies(c), help: c.help, command: c.command)
+                }
+                if globals.json { Output.json(rows); return }
+                if let e = exact, let r = rows.first {
+                    print("\(e.key) = \(r.value ?? "(unset)")")
+                    print("  \(e.help)")
+                    print("  accepts: \(e.valueHint)")
+                    if e.kind == .list, let cmd = e.command { print("  also:    `\(cmd)`") }
+                    print("  applies: \(r.applies)")
+                    return
+                }
+                Output.table(zip(keys, rows).map { c, r in [c.key, Self.clip(r.value ?? "—"), c.valueHint, r.applies] },
+                             header: ["KEY", "VALUE", "ACCEPTS", "APPLIES"])
+            }
+        }
+
+        static func applies(_ c: ConfigKey) -> String {
+            switch c.kind {
+            case .fixed: return "fixed"
+            case .managed: return "—"
+            default: break
+            }
+            switch ConfigRules.applies(c.key) {
+            case .now: return "now"
+            case .nextStart: return "next start"
+            case .guestSetup: return "config apply"
+            case .create: return "fixed"
+            }
+        }
+
+        static func show(_ v: Any?, key: String) -> String? {
+            switch v {
+            case nil, is NSNull: return nil
+            case let s as String: return s.isEmpty ? "\"\"" : s
+            case let b as Bool: return b ? "true" : "false"
+            case let a as [Any]:
+                if a.isEmpty { return "(none)" }
+                return a.map { item -> String in
+                    if let d = item as? [String: Any] { return (d["name"] ?? d["label"] ?? d["drive"]).map { "\($0)" } ?? "{…}" }
+                    return "\(item)"
+                }.joined(separator: ",")
+            case let d as [String: Any]: return "{\(d.count) settings}"
+            case let v?: return "\(v)"
+            }
+        }
+
+        static func clip(_ s: String) -> String { s.count > 28 ? String(s.prefix(27)) + "…" : s }
+    }
+
     struct Get: ParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Print one setting, e.g. `vmac config get display.width`.")
         @Argument(help: "Dotted path, e.g. memory or display.width.") var key: String
@@ -51,7 +136,11 @@ struct ConfigCmd: ParsableCommand {
         func run() throws {
             try runSync(json: globals.json) {
                 let obj = try ConfigEditor.object(try globals.bundle().loadConfig())
-                guard let v = ConfigEditor.get(obj, path: key) else { throw VMacError(.usage, "no setting '\(key)'") }
+                guard let v = ConfigEditor.get(obj, path: key) else {
+                    // A known setting that's unset (region.hostname) prints nothing / null.
+                    if ConfigKeys.find(key) != nil { if globals.json { print("null") }; return }
+                    throw ConfigKeys.unknownKey(key)
+                }
                 if let s = v as? String, !globals.json { print(s) } else {
                     let d = try JSONSerialization.data(withJSONObject: v, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed])
                     print(String(decoding: d, as: UTF8.self))
@@ -86,7 +175,8 @@ struct ConfigCmd: ParsableCommand {
                 var rest: [(String, String)] = []
                 for p in pairs {
                     guard let eq = p.firstIndex(of: "=") else { throw VMacError(.usage, "expected key=value, got '\(p)'") }
-                    let key = String(p[..<eq]), value = String(p[p.index(after: eq)...])
+                    let key = String(p[..<eq])
+                    let value = try ConfigKeys.check(key, String(p[p.index(after: eq)...]))
                     if key == "performance.profile" || key == "profile" {
                         guard let pr = PerfProfile(rawValue: value), pr != .custom else {
                             throw VMacError(.usage, "unknown profile '\(value)'", hint: "agent, balanced or desktop")
@@ -103,12 +193,12 @@ struct ConfigCmd: ParsableCommand {
                 for (key, value) in rest { try ConfigEditor.set(&obj, path: key, raw: value) }
                 var new: VMConfig
                 do { new = try JSONDecoder().decode(VMConfig.self, from: JSONSerialization.data(withJSONObject: obj)) } catch {
-                    throw VMacError(.usage, "invalid value: \(error)")
+                    throw VMacError(.usage, ConfigKeys.describe(error))
                 }
                 // A key vmac doesn't know is dropped by decoding: catch typos instead of saying "saved".
                 let back = try ConfigEditor.object(new)
                 for (key, value) in rest where value != "null" && ConfigEditor.get(back, path: key) == nil {
-                    throw VMacError(.usage, "no setting '\(key)'", hint: "`vmac config show` lists them")
+                    throw ConfigKeys.unknownKey(key)
                 }
                 if !rest.isEmpty { new.relabelProfile() }
                 new.uuid = cfg.uuid
