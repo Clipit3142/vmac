@@ -269,7 +269,8 @@ struct StorageTab: View {
                 } label: { SettingLabel("Caching", key: "storage.caching", vm: vm) }
             }
             Section {
-                DriveRankList(refs: $vm.draft.storage.drives, drives: library.drives, automatic: library.poolOrder)
+                DriveRankList(refs: $vm.draft.storage.drives, custom: $vm.draft.storage.customDrives,
+                              drives: library.drives, automatic: library.poolOrder)
             } header: {
                 SettingLabel("Drive priority", key: "storage.drives", vm: vm)
             }

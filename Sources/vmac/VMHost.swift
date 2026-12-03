@@ -75,6 +75,7 @@ final class VMHost: NSObject, NSWindowDelegate {
         if RunningVMs.count() >= Caps.maxRunningVMs {
             throw VMacError(.capExceeded, "macOS allows at most \(Caps.maxRunningVMs) macOS VMs running at once", hint: "stop one with `vmac stop --vm <name>`")
         }
+        try cfg.storage.requireDrives(cfg.name)
         if initialMode != .headless && cfg.graphics == .none {
             throw VMacError(.usage, "this VM has graphics: none, so it can't show a window")
         }

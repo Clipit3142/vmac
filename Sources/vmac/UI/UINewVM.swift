@@ -24,6 +24,8 @@ struct NewVMSheet: View {
     @State private var previewing = false
     @State private var startError: String?
     @State private var driveRefs: [DriveRef] = []
+    @State private var customDrives = false
+    var noDrives: Bool { customDrives && driveRefs.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +50,7 @@ struct NewVMSheet: View {
                     Button("Next") { next() }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        .disabled(nameProblem != nil)
+                        .disabled(nameProblem != nil || (step == .hardware && noDrives))
                 }
             }
             .padding(20)
@@ -122,7 +124,8 @@ struct NewVMSheet: View {
                 CapNote(text: "Sparse: it only uses space as the guest writes (a fresh macOS takes about 30G). If it doesn't fit the first drive below, the rest becomes a data disk on the next one.")
             }
             Section("Drives") {
-                DriveRankList(refs: $driveRefs, drives: library.drives, automatic: library.poolOrder)
+                DriveRankList(refs: $driveRefs, custom: $customDrives, drives: library.drives, automatic: library.poolOrder,
+                              emptyWarning: "No drives selected. Add one below, or turn off Choose and rank drives, to create the VM.")
             }
             Section("Display") {
                 Picker("Resolution", selection: $displayID) {
@@ -238,7 +241,7 @@ struct NewVMSheet: View {
         o.disk = .gib(UInt64(diskGiB))
         if let p = DisplayPreset.all.first(where: { $0.id == displayID }) { o.display = "\(p.width)x\(p.height)@\(p.ppi)" } else { o.display = nil }
         if !useRegion { o.locale = nil; o.timezone = nil; o.languages = nil; o.units = nil }
-        o.drives = driveRefs.isEmpty ? nil : driveRefs.map { $0.uuid ?? $0.name }
+        o.drives = customDrives && !driveRefs.isEmpty ? driveRefs.map { $0.uuid ?? $0.name } : nil
     }
 
     func runPreview() {

@@ -219,8 +219,11 @@ sparse files or clones, so they can only hold the **IPSW cache**, never VM disks
 
 ### Per-VM drive priority (after P11)
 - `storage.drives` in vmac.json: the VM's drives, highest priority first, stored as `{name, uuid}` (a plain
-  name string also works when written by hand). Empty = automatic: the storage pool, fastest first. Any mounted
-  drive that can hold VM disks may be listed; disconnected ones are skipped and shown as such.
+  name string also works when written by hand), with `storage.driveMode` auto|custom. Auto (an empty list in
+  older configs) = the storage pool, fastest first. Any mounted drive that can hold VM disks may be listed;
+  disconnected ones are skipped and shown as such. Every drive may be removed (custom, empty list): that is
+  warned about everywhere, and the VM may not start (`start`, `restart`, the host, the window's Start button)
+  and `disk add` refuses without `--drive`, until a drive is added or it goes back to auto.
 - Placement walks the list: the boot disk goes on the first drive with room for all of it, else the first that
   fits the minimum and the rest overflows onto the next drives in order; `disk add` takes the first with room.
   A disk image can't move or span drives while the VM runs, so "the next drive" applies to new disks; existing

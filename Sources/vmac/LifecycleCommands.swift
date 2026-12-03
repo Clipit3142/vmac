@@ -35,6 +35,7 @@ struct Start: AsyncParsableCommand {
             let cfg = try bundle.loadConfig()
             let mode: WindowMode = fullscreen ? .fullscreen : window ? .window : headless ? .headless : cfg.window.default
             if let pid = bundle.runningPID { throw VMacError(.wrongState, "\(cfg.name) is already running (pid \(pid))", hint: mode == .headless ? nil : "show it with `vmac view`") }
+            try cfg.storage.requireDrives(cfg.name)
             if discardState { bundle.discardState() }
             if withoutData && bundle.hasSavedState && !cfg.storage.data.isEmpty {
                 throw VMacError(.wrongState, "\(cfg.name) is suspended with its data disks attached, so it can't resume without them",
@@ -70,6 +71,7 @@ struct Restart: AsyncParsableCommand {
         try await handle(json: globals.json) {
             let bundle = try globals.bundle()
             let cfg = try bundle.loadConfig()
+            try cfg.storage.requireDrives(cfg.name)   // check before stopping it
             var mode = cfg.window.default
             var input: InputMode?
             if bundle.runningPID != nil {

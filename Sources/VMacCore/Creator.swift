@@ -138,6 +138,7 @@ public struct Creator {
         if let order = req.driveOrder { candidates = order.sorted(candidates) }
         if req.drives?.isEmpty == false || req.driveOrder != nil {
             cfg.storage.drives = candidates.map(DriveRef.init)
+            cfg.storage.driveMode = .custom
             log("drive order: \(candidates.map(\.name).joined(separator: " → "))")
         }
         let placement = try Placer.plan(requested: req.disk, explicitData: req.data,

@@ -438,16 +438,17 @@ public enum DriveSort: String, CaseIterable, Codable, Sendable {
 
 extension StoragePool {
     /// The drives a VM puts new disks on, highest priority first: its own `storage.drives` when set (missing
-    /// drives skipped), otherwise every pooled drive, fastest first. When the first is full the next is used.
+    /// drives skipped; none if every drive was removed), otherwise every pooled drive, fastest first. When the
+    /// first is full the next is used.
     public func ranked(for storage: StorageSpec, drives: [Drive]) -> [Drive] {
-        if storage.drives.isEmpty { return (try? candidates(from: drives)) ?? [] }
+        if !storage.customDrives { return (try? candidates(from: drives)) ?? [] }
         var seen = Set<String>()
         return storage.drives.compactMap { $0.resolve(in: drives) }.filter { seen.insert($0.volumeUUID).inserted }
     }
 
     /// The list `ranked(for:)` would use, as references (to turn "automatic" into an editable list).
     public func rankedRefs(for storage: StorageSpec, drives: [Drive]) -> [DriveRef] {
-        storage.drives.isEmpty ? ranked(for: storage, drives: drives).map(DriveRef.init) : storage.drives
+        storage.customDrives ? storage.drives : ranked(for: storage, drives: drives).map(DriveRef.init)
     }
 }
 

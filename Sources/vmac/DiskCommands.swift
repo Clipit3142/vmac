@@ -89,6 +89,9 @@ struct DiskCmd: AsyncParsableCommand {
                     target = m
                 } else {
                     // This VM's drives in priority order: the first with room wins.
+                    if c.storage.hasNoDrives {
+                        throw VMacError(.storage, "this VM has no drives selected", hint: "add one with `vmac disk drives add`, or pass --drive")
+                    }
                     let ok = pool.ranked(for: c.storage, drives: drives).filter { $0.eligibility(overrides: c.overrides) == .vmDisks }
                     guard let best = ok.first(where: { $0.usable >= size }) ?? (c.overrides.disk ? ok.first : nil) else {
                         throw VMacError(.capExceeded, "none of this VM's drives has \(size) usable",

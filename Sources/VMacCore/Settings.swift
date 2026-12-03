@@ -41,7 +41,7 @@ public enum ConfigRules {
         if key.hasPrefix("region.") || key == "region" || key.hasPrefix("guest.") || key == "performance.leanGuest" { return .guestSetup }
         if ["performance.stopAction", "performance.stateDrive", "performance.warmSnapshot", "performance.profile", "name"].contains(key) { return .now }
         if isLiveNetwork(key) { return .now }
-        if key == "storage.drives" || key.hasPrefix("storage.drives.") { return .now }   // read when a disk is placed
+        if key.hasPrefix("storage.drive") { return .now }   // storage.drives, storage.driveMode: read when a disk is placed
         return .nextStart
     }
 
@@ -127,6 +127,7 @@ public enum ConfigRules {
             else if !shareNames.insert(s.name).inserted { fail("shares", "two shared folders are named '\(s.name)'") }
             if !FileManager.default.fileExists(atPath: Paths.expandTilde(s.host)) { c.warnings.append("shared folder \(s.host) doesn't exist") }
         }
+        if new.storage.hasNoDrives { c.warnings.append(StorageSpec.noDrivesWarning) }
         return c
     }
 

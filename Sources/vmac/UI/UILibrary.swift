@@ -183,7 +183,7 @@ final class VMItem: Identifiable {
     var isDirty: Bool { draft != saved }
     var isRunning: Bool { [.running, .paused, .starting, .stopping].contains(state) }
     var isBusy: Bool { activity?.running == true }
-    var canStart: Bool { [.stopped, .suspended].contains(state) && !isBusy }
+    var canStart: Bool { [.stopped, .suspended].contains(state) && !isBusy && !saved.storage.hasNoDrives }
     var canEditDisks: Bool { [.stopped].contains(state) && !isBusy }
     var stopLabel: String { saved.performance.stopAction == .suspend ? "Suspend" : "Stop" }
 

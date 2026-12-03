@@ -615,6 +615,7 @@ New disks go on the first drive in the list with room; when it's full, the next 
 the boot disk and overflow at `vmac create`, and `vmac disk add`. Existing disks stay where they are
 (`vmac disk move` moves them). Any mounted APFS drive can be listed, not only pooled ones; a drive that
 isn't connected is skipped. With no list the VM uses the storage pool, fastest first ("automatic").
+Removing every drive is allowed, but the VM won't start (and can't get new disks) until one is added.
   vmac disk drives                         # the VM's drives in order (--all adds the others)
   vmac disk drives set ed256gb internal    # use these, in this order
   vmac disk drives add T7 --at 1           # put T7 first
@@ -675,6 +676,10 @@ Stop putting new disks on a drive (its existing disks stay).
 
 ```
 vmac disk drives remove <drive> [options]
+```
+
+```text
+Removing the last drive leaves the VM with none: it won't start until you add one.
 ```
 
 | Argument | Description |

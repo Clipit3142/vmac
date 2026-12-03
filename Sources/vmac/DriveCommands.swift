@@ -12,6 +12,7 @@ struct DrivesCmd: ParsableCommand {
         the boot disk and overflow at `vmac create`, and `vmac disk add`. Existing disks stay where they are
         (`vmac disk move` moves them). Any mounted APFS drive can be listed, not only pooled ones; a drive that
         isn't connected is skipped. With no list the VM uses the storage pool, fastest first ("automatic").
+        Removing every drive is allowed, but the VM won't start (and can't get new disks) until one is added.
           vmac disk drives                         # the VM's drives in order (--all adds the others)
           vmac disk drives set ed256gb internal    # use these, in this order
           vmac disk drives add T7 --at 1           # put T7 first
@@ -27,17 +28,23 @@ struct DrivesCmd: ParsableCommand {
         var message: String?
         var mode: String
         var drives: [DriveInfo]
+        var warnings: [String]?
     }
 
     static func print(_ c: VMConfig, json: Bool, all: Bool, message: String? = nil) {
         let pool = StoragePool.load()
         let drives = DriveScanner.scan(bench: pool.bench)
         let rows = DriveInfo.list(c.storage, pool: pool, drives: drives, all: all)
-        let mode = c.storage.drives.isEmpty ? "auto" : "custom"
-        if json { Output.json(Reply(message: message, mode: mode, drives: rows)); return }
+        let mode = c.storage.hasNoDrives ? "none" : c.storage.customDrives ? "custom" : "auto"
+        let warnings = c.storage.hasNoDrives ? [StorageSpec.noDrivesWarning] : []
+        if json { Output.json(Reply(message: message, mode: mode, drives: rows, warnings: warnings.isEmpty ? nil : warnings)); return }
         if let m = message { Swift.print(m) }
-        Swift.print(mode == "auto" ? "automatic: the storage pool, fastest first (`vmac disk drives sort` or `set` to choose)"
-                                   : "new disks go on the first drive with room, then the next")
+        warnings.forEach { Swift.print("warning: \($0)") }
+        if mode != "none" {
+            Swift.print(mode == "auto" ? "automatic: the storage pool, fastest first (`vmac disk drives sort` or `set` to choose)"
+                                       : "new disks go on the first drive with room, then the next")
+        }
+        if rows.isEmpty { return }
         Output.table(rows.map { r in
             [r.rank.map(String.init) ?? "-", r.name, r.kind ?? "-", r.speed ?? "-", r.capacity ?? "-", r.usable ?? "-", r.fileSystem ?? "-", r.problem ?? ""]
         }, header: ["#", "NAME", "KIND", "SPEED", "CAPACITY", "USABLE", "FS", "NOTE"])
@@ -53,6 +60,7 @@ struct DrivesCmd: ParsableCommand {
         let message = try change(&refs, drives, old)
         var new = old
         new.storage.drives = refs
+        new.storage.driveMode = .custom
         _ = try ConfigRules.save(new, old: old, bundle: b)
         print(new, json: g.json, all: false, message: message)
     }
@@ -132,16 +140,15 @@ struct DrivesCmd: ParsableCommand {
     }
 
     struct Remove: ParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Stop putting new disks on a drive (its existing disks stay).")
+        static let configuration = CommandConfiguration(
+            abstract: "Stop putting new disks on a drive (its existing disks stay).",
+            discussion: "Removing the last drive leaves the VM with none: it won't start until you add one.")
         @Argument(help: "Drive name, volume UUID, or 'internal'.") var drive: String
         @OptionGroup var globals: Globals
         func run() throws {
             try runSync(json: globals.json) {
                 try DrivesCmd.edit(globals) { refs, mounted, _ in
                     let i = try DrivesCmd.index(drive, in: refs, drives: mounted)
-                    guard refs.count > 1 else {
-                        throw VMacError(.usage, "that's the VM's only drive", hint: "add another first, or `vmac disk drives auto`")
-                    }
                     let r = refs.remove(at: i)
                     return "removed \(r.name); disks already on it stay there"
                 }
@@ -194,7 +201,7 @@ struct DrivesCmd: ParsableCommand {
                 let b = try globals.bundle()
                 let old = try b.loadConfig()
                 var new = old
-                new.storage.drives = []
+                new.storage.customDrives = false
                 _ = try ConfigRules.save(new, old: old, bundle: b)
                 DrivesCmd.print(new, json: globals.json, all: false, message: "automatic: the storage pool, fastest first")
             }

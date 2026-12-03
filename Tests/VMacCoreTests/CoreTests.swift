@@ -203,6 +203,29 @@ import Testing
         #expect(DriveRef(usb).resolve(in: [renamed])?.name == "renamed")
     }
 
+    @Test func removingEveryDriveBlocksStarting() throws {
+        let fast = drive("fast", internal: true, free: 300)
+        // Older configs: an empty list is automatic, a non-empty one custom.
+        let old = try JSONDecoder().decode(StorageSpec.self, from: Data(#"{"drives": []}"#.utf8))
+        #expect(!old.customDrives && !old.hasNoDrives)
+        #expect(try JSONDecoder().decode(StorageSpec.self, from: Data(#"{"drives": ["fast"]}"#.utf8)).driveMode == .custom)
+        // Custom with nothing left: no drives to place on, and the VM may not start.
+        var s = StorageSpec()
+        s.drives = [DriveRef(fast)]
+        s.driveMode = .custom
+        s.drives.removeAll()
+        #expect(s.hasNoDrives && s.customDrives)
+        #expect(StoragePool().ranked(for: s, drives: [fast]).isEmpty)
+        #expect(throws: VMacError.self) { try s.requireDrives("dev") }
+        let round = try JSONDecoder().decode(StorageSpec.self, from: JSONEncoder().encode(s))
+        #expect(round.hasNoDrives)
+        // Back to automatic.
+        s.customDrives = false
+        #expect(!s.hasNoDrives)
+        #expect(StoragePool().ranked(for: s, drives: [fast]).map(\.name) == ["fast"])
+        try s.requireDrives("dev")
+    }
+
     @Test func placementFollowsTheDriveOrder() throws {
         let fast = drive("fast", internal: true, free: 300)
         let usb = drive("usb", internal: false, free: 120, total: 200)

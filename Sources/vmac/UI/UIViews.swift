@@ -212,7 +212,8 @@ struct VMToolbar: ToolbarContent {
                 Button { vm.start(window: false) } label: {
                     Label(vm.state == .suspended ? "Resume" : "Start", systemImage: "play.fill")
                 }
-                .help(vm.state == .suspended ? "Resume the saved session (⌘R)" : "Start headless (⌘R)")
+                .help(vm.saved.storage.hasNoDrives ? "No drives selected: add one in Settings › Storage to start this VM"
+                      : vm.state == .suspended ? "Resume the saved session (⌘R)" : "Start headless (⌘R)")
                 .disabled(!vm.canStart)
             }
             Menu {
@@ -265,6 +266,10 @@ struct StatusBar: View {
                     Spacer()
                     Button { vm.notice = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless).help("Dismiss")
                 }
+            }
+            if vm.saved.storage.hasNoDrives && !vm.isDirty {   // while editing, the check below says it
+                Label("No drives selected: this VM won't start until you add one in Settings › Storage.", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
             }
             if vm.changedOnDisk {
                 HStack {

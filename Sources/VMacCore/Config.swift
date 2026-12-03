@@ -146,12 +146,35 @@ public struct StorageSpec: Codable, Sendable, Equatable {
     public var data: [DiskSpec] = []
     public var sync: DiskSyncMode = .full
     public var caching: DiskCachingMode = .auto
-    /// Drives for new disks (create overflow, `disk add`), highest priority first; empty = the storage pool,
-    /// fastest first. Any mounted drive may be listed; drives that aren't connected are skipped.
+    /// Drives for new disks (create overflow, `disk add`), highest priority first. Any mounted drive may be
+    /// listed; drives that aren't connected are skipped. Used when `driveMode` is custom or the list isn't empty.
     public var drives: [DriveRef] = []
+    /// auto: the storage pool, fastest first. custom: exactly `drives`, which may be empty: then the VM has
+    /// no drives and won't start until one is added.
+    public var driveMode: DriveMode = .auto
     public init() {}
 
-    enum CodingKeys: String, CodingKey { case boot, data, sync, caching, drives }
+    public enum DriveMode: String, Codable, Sendable { case auto, custom }
+
+    /// The VM uses its own list (possibly empty) rather than the pool.
+    public var customDrives: Bool {
+        get { driveMode == .custom || !drives.isEmpty }
+        set { driveMode = newValue ? .custom : .auto; if !newValue { drives = [] } }
+    }
+
+    /// Every drive was removed: the VM won't start until one is added.
+    public var hasNoDrives: Bool { driveMode == .custom && drives.isEmpty }
+
+    public static let noDrivesWarning = "no drives selected: the VM won't start, and can't get new disks, until you add one"
+
+    /// Throws when the VM has no drives (it isn't allowed to boot then).
+    public func requireDrives(_ name: String) throws {
+        guard hasNoDrives else { return }
+        throw VMacError(.storage, "\(name) has no drives selected, so it won't start",
+                        hint: "add one with `vmac disk drives add <drive>` (or Settings › Storage), or go back to automatic with `vmac disk drives auto`")
+    }
+
+    enum CodingKeys: String, CodingKey { case boot, data, sync, caching, drives, driveMode }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         boot = try c.decodeIfPresent(DiskSpec.self, forKey: .boot) ?? .init(size: .gib(64))
@@ -159,6 +182,7 @@ public struct StorageSpec: Codable, Sendable, Equatable {
         sync = try c.decodeIfPresent(DiskSyncMode.self, forKey: .sync) ?? .full
         caching = try c.decodeIfPresent(DiskCachingMode.self, forKey: .caching) ?? .auto
         drives = try c.decodeIfPresent([DriveRef].self, forKey: .drives) ?? []
+        driveMode = try c.decodeIfPresent(DriveMode.self, forKey: .driveMode) ?? (drives.isEmpty ? .auto : .custom)
     }
 
 

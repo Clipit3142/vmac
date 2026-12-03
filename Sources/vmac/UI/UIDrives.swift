@@ -4,14 +4,18 @@ import VMacCore
 
 /// The drives a VM puts new disks on, highest priority first (`storage.drives`, `vmac disk drives`).
 /// Grab a card (the ≡ handle shows where) and move it up or down: it follows the pointer and the others
-/// slide out of its way. Arrows, sort buttons, Add and remove animate the same way. An empty list means
-/// automatic: the storage pool, fastest first.
+/// slide out of its way. Arrows, sort buttons, Add and remove animate the same way. Not custom means
+/// automatic: the storage pool, fastest first. A custom list may be empty (every drive removed).
 struct DriveRankList: View {
     @Binding var refs: [DriveRef]
+    /// The VM has its own list (`storage.driveMode` custom); otherwise it's automatic.
+    @Binding var custom: Bool
     /// Every mounted drive.
     let drives: [Drive]
     /// What automatic means right now (the pool, fastest first).
     let automatic: [Drive]
+    /// Shown when every drive has been removed.
+    var emptyWarning = "No drives selected. This VM won't start, and can't get new disks, until you add one below."
 
     @State private var dragKey: String?
     @State private var dragOffset: CGFloat = 0
@@ -24,13 +28,19 @@ struct DriveRankList: View {
     var step: CGFloat { Self.cardHeight + Self.spacing }
     let motion = Animation.spring(response: 0.32, dampingFraction: 0.82)
 
-    var isCustom: Bool { !refs.isEmpty }
+    var isCustom: Bool { custom }
     var shown: [DriveRef] { isCustom ? refs : automatic.map(DriveRef.init) }
     var others: [Drive] { DriveSort.speed.sorted(drives).filter { d in !shown.contains { $0.refers(to: d) } } }
 
     var body: some View {
         Group {
-            Toggle(isOn: Binding(get: { isCustom }, set: { on in withAnimation(motion) { refs = on ? automatic.map(DriveRef.init) : [] } })) {
+            Toggle(isOn: Binding(get: { isCustom }, set: { on in
+                guard on != isCustom else { return }
+                withAnimation(motion) {
+                    refs = on ? automatic.map(DriveRef.init) : []
+                    custom = on
+                }
+            })) {
                 Text("Choose and rank drives")
                 Text(isCustom ? "New disks go on drive 1 while it has room, then drive 2, and so on. Drag a drive to change its place."
                               : "Automatic: every drive in the storage pool, fastest first. Drag or sort to choose your own order.")
@@ -44,7 +54,12 @@ struct DriveRankList: View {
                 Spacer()
             }
             .controlSize(.small)
-            ranked
+            if isCustom && refs.isEmpty {
+                Label(emptyWarning, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .transition(.opacity)
+            }
+            if !shown.isEmpty { ranked }
             ForEach(others, id: \.volumeUUID) { d in
                 DriveCard(rank: nil, ref: DriveRef(d), drive: d, style: .unused) {
                     Button("Add") { withAnimation(motion) { add(d) } }
@@ -58,12 +73,13 @@ struct DriveRankList: View {
         }
     }
 
-    /// The ranked cards in one stack, so a dragged card can move over the others.
+    /// The ranked cards, each placed at an explicit height in one stack. A card's position is one value
+    /// (its slot plus any drag), so a drop animates straight from where it was let go to its new slot.
     var ranked: some View {
         let list = shown
         let source = dragKey.flatMap { k in list.firstIndex { key($0) == k } }
         let target = source.map { target(from: $0, count: list.count) }
-        return VStack(spacing: Self.spacing) {
+        return ZStack(alignment: .top) {
             ForEach(Array(list.enumerated()), id: \.element) { i, ref in
                 let dragging = i == source
                 let onTop = dragging || key(ref) == settlingKey
@@ -76,7 +92,8 @@ struct DriveRankList: View {
                             .disabled(i == list.count - 1).help("Lower priority")
                         if isCustom {
                             Button { withAnimation(motion) { _ = refs.remove(at: i) } } label: { Image(systemName: "minus.circle") }
-                                .disabled(refs.count == 1).help("Don't put new disks here (disks already on it stay)")
+                                .help(refs.count == 1 ? "Remove the last drive: the VM won't start until you add one"
+                                                      : "Don't put new disks here (disks already on it stay)")
                         }
                         Image(systemName: "line.3.horizontal")
                             .font(.title3).foregroundStyle(dragging ? .primary : .secondary)
@@ -89,7 +106,7 @@ struct DriveRankList: View {
                     .buttonStyle(.borderless)
                 }
                 .frame(height: Self.cardHeight)
-                .offset(y: offset(of: i, source: source, target: target))
+                .offset(y: CGFloat(i) * step + offset(of: i, source: source, target: target))
                 .zIndex(onTop ? 1 : 0)
                 // The dragged card follows the pointer exactly; the others glide.
                 .animation(dragging ? nil : motion, value: target)
@@ -99,6 +116,7 @@ struct DriveRankList: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
+        .frame(height: max(0, CGFloat(list.count) * step - Self.spacing), alignment: .top)
         .padding(.vertical, 4)
     }
 
@@ -124,8 +142,8 @@ struct DriveRankList: View {
             .onEnded { _ in
                 guard let k = dragKey, let s = refs.firstIndex(where: { key($0) == k }) else { endDrag(); return }
                 let t = target(from: s, count: refs.count)
-                // Moving the item and dropping the offset in one animated change lands it from where it is;
-                // it stays on top until the spring has settled, so it never slides under a neighbour.
+                // Its new slot plus no offset is one y value animated from where it was let go (the others
+                // already sit at their new y); it stays on top until it has landed.
                 settlingKey = k
                 withAnimation(motion) {
                     let r = refs.remove(at: s)
@@ -167,7 +185,11 @@ struct DriveRankList: View {
     func key(_ r: DriveRef) -> String { r.uuid ?? "name:" + r.name }
 
     /// Makes the list editable (from the automatic order) before changing it.
-    func customize() { if refs.isEmpty { refs = automatic.map(DriveRef.init) } }
+    func customize() {
+        guard !custom else { return }
+        refs = automatic.map(DriveRef.init)
+        custom = true
+    }
 
     func sort(_ by: DriveSort) {
         customize()
