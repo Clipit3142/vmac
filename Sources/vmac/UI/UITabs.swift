@@ -8,20 +8,30 @@ extension String {
 
 // MARK: shared rows
 
-struct CapNote: View {
+/// A short greyed note under a setting, after an info symbol (as in System Settings): what the chosen
+/// option means, or something easy to miss.
+struct InfoNote: View {
     let text: String
-    var body: some View { Text(text).font(.caption).foregroundStyle(.secondary) }
+    var tint: Color = .secondary
+
+    init(_ text: String, tint: Color = .secondary) { self.text = text; self.tint = tint }
+
+    var body: some View {
+        Label { Text(text) } icon: { Image(systemName: "info.circle") }
+            .font(.caption).foregroundStyle(tint)
+    }
 }
 
-/// Shown when a value is over a soft cap: the override toggle and what it risks.
+/// Shown when a value is over a soft cap: the maximum, what going over risks, and the override.
 struct OverrideRow: View {
     @Binding var on: Bool
+    let limit: String
     let risk: String
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Image(systemName: on ? "exclamationmark.triangle.fill" : "xmark.octagon.fill").foregroundStyle(on ? .orange : .red)
-            Text(on ? "Above the cap (override on). \(risk)" : "Above the cap. \(risk)")
+            Text("The maximum is \(limit). \(risk)")
             Spacer()
             Toggle("Allow anyway", isOn: $on).toggleStyle(.checkbox)
         }
@@ -48,39 +58,44 @@ struct PerformanceTab: View {
                     if vm.draft.matchingProfile == nil { Text("Custom").tag(PerfProfile.custom) }
                 }
                 .pickerStyle(.segmented)
-                Text((vm.draft.matchingProfile ?? .custom).summary).font(.caption).foregroundStyle(.secondary)
+                InfoNote((vm.draft.matchingProfile ?? .custom).summary)
                 if !profileChanges.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(profileChanges, id: \.self) { Text($0).font(.caption.monospaced()) }
                     }
                 }
-            } footer: {
-                Text("A profile writes the values below (and display, audio, caching). Changing one by hand makes it Custom.")
             }
-            Section("Settings") {
+            Section {
                 Picker(selection: $vm.draft.performance.stopAction) {
                     Text("Shut down").tag(StopAction.shutdown)
-                    Text("Suspend (resume with apps open)").tag(StopAction.suspend)
-                } label: { SettingLabel("Stop", key: "performance.stopAction", vm: vm) }
+                    Text("Suspend").tag(StopAction.suspend)
+                } label: {
+                    SettingLabel("When stopped", key: "performance.stopAction", vm: vm,
+                                 note: vm.draft.performance.stopAction == .suspend ? "Resumes with apps still open." : nil)
+                }
                 Picker(selection: $vm.draft.window.default) {
                     Text("Headless").tag(WindowMode.headless)
                     Text("Window").tag(WindowMode.window)
                     Text("Fullscreen").tag(WindowMode.fullscreen)
                 } label: { SettingLabel("Opens as", key: "window.default", vm: vm) }
                 Picker(selection: $vm.draft.performance.headlessFrames) {
-                    Text("Always ready (fast screenshots)").tag(HeadlessFrames.always)
-                    Text("Release when idle").tag(HeadlessFrames.auto)
-                } label: { SettingLabel("Screen capture", key: "performance.headlessFrames", vm: vm) }
+                    Text("Always ready").tag(HeadlessFrames.always)
+                    Text("On demand").tag(HeadlessFrames.auto)
+                } label: {
+                    SettingLabel("Screen capture", key: "performance.headlessFrames", vm: vm,
+                                 note: vm.draft.performance.headlessFrames == .always ? "Faster screenshots without a window." : "Released when nothing is watching.")
+                }
                 Picker(selection: $vm.draft.performance.stateDrive) {
-                    Text("Automatic (fastest with room)").tag("auto")
+                    Text("Automatic").tag("auto")
                     ForEach(library.drives.filter { $0.eligibility() == .vmDisks }, id: \.volumeUUID) { Text($0.name).tag($0.name) }
                     if vm.draft.performance.stateDrive != "auto" && !library.drives.contains(where: { $0.name == vm.draft.performance.stateDrive }) {
-                        Text("\(vm.draft.performance.stateDrive) (not connected)").tag(vm.draft.performance.stateDrive)
+                        Text("\(vm.draft.performance.stateDrive) (offline)").tag(vm.draft.performance.stateDrive)
                     }
-                } label: { SettingLabel("Saved session on", key: "performance.stateDrive", vm: vm) }
-                Toggle(isOn: $vm.draft.performance.warmSnapshot) { SettingLabel("Warm clean snapshot", key: "performance.warmSnapshot", vm: vm) }
-                Text("Used when a VM is created: boot once more so `reset` starts without first-boot jobs.")
-                    .font(.caption).foregroundStyle(.secondary)
+                } label: { SettingLabel("Session drive", key: "performance.stateDrive", vm: vm) }
+                Toggle(isOn: $vm.draft.performance.warmSnapshot) {
+                    SettingLabel("Warm snapshot", key: "performance.warmSnapshot", vm: vm)
+                    Text("Faster resets; set up when a VM is created.")
+                }
             }
             Section("Measured") {
                 if let r = report {
@@ -96,7 +111,7 @@ struct PerformanceTab: View {
                     ProgressView().controlSize(.small)
                 }
                 HStack {
-                    Text("A benchmark takes about 4 minutes and needs the VM stopped or idle.").font(.caption).foregroundStyle(.secondary)
+                    InfoNote("Takes about 4 minutes.")
                     Spacer()
                     Button("Run Benchmark") { vm.bench() }.disabled(vm.isBusy || vm.isDirty)
                 }

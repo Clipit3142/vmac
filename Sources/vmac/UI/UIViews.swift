@@ -351,13 +351,21 @@ struct SettingLabel: View {
     let title: String
     let key: String
     let vm: VMItem
+    /// What the chosen value means, shown greyed under the name.
+    var note: String?
+    var noteTint: Color = .secondary
 
-    init(_ title: String, key: String, vm: VMItem) { self.title = title; self.key = key; self.vm = vm }
+    init(_ title: String, key: String, vm: VMItem, note: String? = nil, noteTint: Color = .secondary) {
+        self.title = title; self.key = key; self.vm = vm; self.note = note; self.noteTint = noteTint
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-            if let p = vm.pending(key), changedOrFixed(p) { Badge(applies: p) }
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(title)
+                if let p = vm.pending(key), changedOrFixed(p) { Badge(applies: p) }
+            }
+            if let n = note { InfoNote(n, tint: noteTint) }
         }
     }
 

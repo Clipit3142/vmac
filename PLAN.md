@@ -619,7 +619,7 @@ setting can't be valid in one and rejected in the other.
     not implemented yet).
   - Hardware, with an icon bar for its subsections (a dot marks one with unsaved changes): CPU & Memory
     (sliders with cap, performance cores and hard limit; inline override with its risk), Display (presets
-    incl. "match this screen", graphics), Storage (disks with real usage and drive, add/grow/remove, Move
+    incl. "This screen", graphics), Storage (disks with real usage and drive, add/grow/remove, Move
     Disks To…, drive priority, sync and caching), Network (mode, MAC, what the VM may reach, forwards, log),
     Sound & Input (audio, keyboard, pointer).
   - macOS: what's set inside the guest, with Apply to VM at the top: Language & Region (searchable pickers,

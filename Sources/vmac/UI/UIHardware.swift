@@ -121,9 +121,8 @@ struct ComputePane: View {
                         Text("\(vm.draft.cpu) cores").monospacedDigit().frame(width: 70, alignment: .trailing)
                     }
                 } label: { SettingLabel("CPU", key: "cpu", vm: vm) }
-                CapNote(text: "Cap \(caps.softMaxCPU) (host cores − 1) · \(caps.host.performanceCores) performance cores · hard limit \(caps.hardMaxCPU)")
                 if vm.draft.cpu > caps.softMaxCPU {
-                    OverrideRow(on: $vm.draft.overrides.cpu, risk: "The host may stutter under load.")
+                    OverrideRow(on: $vm.draft.overrides.cpu, limit: "\(caps.softMaxCPU) cores", risk: "The Mac may stutter under load.")
                 }
             }
             Section("Memory") {
@@ -136,10 +135,8 @@ struct ComputePane: View {
                         Text(vm.draft.memory.description).monospacedDigit().frame(width: 70, alignment: .trailing)
                     }
                 } label: { SettingLabel("Memory", key: "memory", vm: vm) }
-                CapNote(text: "Cap \(caps.softMaxMemory) (host \(caps.host.memory) − \(Caps.hostMemoryReserve) reserve"
-                        + (caps.memoryInUse.bytes > 0 ? " − \(caps.memoryInUse) for other running VMs" : "") + ") · hard limit \(caps.hardMaxMemory) · macOS needs 4G")
                 if vm.draft.memory > caps.softMaxMemory {
-                    OverrideRow(on: $vm.draft.overrides.memory, risk: "The host may swap heavily.")
+                    OverrideRow(on: $vm.draft.overrides.memory, limit: caps.softMaxMemory.description, risk: "The Mac may swap heavily.")
                 }
             }
         }
@@ -156,7 +153,7 @@ struct DisplayPreset: Identifiable, Hashable {
 
     @MainActor static var all: [DisplayPreset] {
         var p = [
-            DisplayPreset(id: "agent", name: "1440 × 900 at 1× (agent)", width: 1440, height: 900, ppi: 100),
+            DisplayPreset(id: "agent", name: "1440 × 900", width: 1440, height: 900, ppi: 100),
             DisplayPreset(id: "1920", name: "1920 × 1200 HiDPI", width: 1920, height: 1200, ppi: 144),
             DisplayPreset(id: "2560", name: "2560 × 1600 HiDPI", width: 2560, height: 1600, ppi: 144),
         ]
@@ -172,7 +169,7 @@ struct DisplayPreset: Identifiable, Hashable {
         let mm = CGDisplayScreenSize(n)
         var ppi = screen.backingScaleFactor >= 2 ? 144 : 100
         if mm.width > 0 { ppi = min(400, max(72, Int((Double(CGDisplayPixelsWide(n)) * screen.backingScaleFactor / (mm.width / 25.4)).rounded()))) }
-        return DisplayPreset(id: "screen", name: "Match this screen (\(w) × \(h))", width: w, height: h, ppi: ppi)
+        return DisplayPreset(id: "screen", name: "This screen", width: w, height: h, ppi: ppi)
     }
 }
 
@@ -200,17 +197,20 @@ struct DisplayPane: View {
                     Spacer()
                 }
                 .labelsHidden()
-                CapNote(text: "Up to \(caps.softMaxDisplay.width) × \(caps.softMaxDisplay.height) (largest screen). Below 120 ppi the guest renders at 1×; at 144 it uses HiDPI and shows half the points.")
                 if vm.draft.display.width > caps.softMaxDisplay.width || vm.draft.display.height > caps.softMaxDisplay.height {
-                    OverrideRow(on: $vm.draft.overrides.display, risk: "The guest may not offer that mode.")
+                    OverrideRow(on: $vm.draft.overrides.display, limit: "\(caps.softMaxDisplay.width) × \(caps.softMaxDisplay.height)",
+                                risk: "The guest may not offer that mode.")
                 }
-                Toggle(isOn: $vm.draft.display.autoResize) { SettingLabel("Resize to fit the window", key: "display.autoResize", vm: vm) }
+                Toggle(isOn: $vm.draft.display.autoResize) { SettingLabel("Fit to window", key: "display.autoResize", vm: vm) }
             }
-            Section("Graphics") {
+            Section {
                 Picker(selection: $vm.draft.graphics) {
-                    Text("Apple GPU (Metal)").tag(GraphicsMode.metal)
-                    Text("None (SSH and agents only)").tag(GraphicsMode.none)
-                } label: { SettingLabel("Graphics", key: "graphics", vm: vm) }
+                    Text("Metal").tag(GraphicsMode.metal)
+                    Text("None").tag(GraphicsMode.none)
+                } label: {
+                    SettingLabel("Graphics", key: "graphics", vm: vm,
+                                 note: vm.draft.graphics == .metal ? "Uses the Mac's GPU." : "No screen: for SSH and agents only.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -266,7 +266,7 @@ struct StoragePane: View {
                     .fixedSize()
                     .disabled(!vm.canEditDisks || moveTargets.isEmpty)
                     Spacer()
-                    if !vm.canEditDisks { Text(vm.state == .suspended ? "Shut the VM down to change its disks" : "Stop the VM to change its disks").font(.caption).foregroundStyle(.secondary) }
+                    if !vm.canEditDisks { Text(vm.state == .suspended ? "Shut down to edit disks" : "Stop to edit disks").font(.caption).foregroundStyle(.secondary) }
                 }
             }
             Section {
@@ -275,17 +275,22 @@ struct StoragePane: View {
             } header: {
                 SettingLabel("Drive priority", key: "storage.drives", vm: vm)
             }
-            Section("Disk access") {
+            Section("Disk I/O") {
                 Picker(selection: $vm.draft.storage.sync) {
-                    Text("Full (safest)").tag(DiskSyncMode.full)
-                    Text("fsync (faster on external drives)").tag(DiskSyncMode.fsync)
-                    Text("None (fastest, risky)").tag(DiskSyncMode.none)
-                } label: { SettingLabel("Disk sync", key: "storage.sync", vm: vm) }
+                    Text("Full").tag(DiskSyncMode.full)
+                    Text("fsync").tag(DiskSyncMode.fsync)
+                    Text("None").tag(DiskSyncMode.none)
+                } label: {
+                    SettingLabel("Sync", key: "storage.sync", vm: vm, note: syncNote, noteTint: vm.draft.storage.sync == .none ? .orange : .secondary)
+                }
                 Picker(selection: $vm.draft.storage.caching) {
                     Text("Automatic").tag(DiskCachingMode.auto)
-                    Text("Cached by the host").tag(DiskCachingMode.cached)
+                    Text("Cached").tag(DiskCachingMode.cached)
                     Text("Uncached").tag(DiskCachingMode.uncached)
-                } label: { SettingLabel("Caching", key: "storage.caching", vm: vm) }
+                } label: {
+                    SettingLabel("Caching", key: "storage.caching", vm: vm,
+                                 note: vm.draft.storage.caching == .cached ? "This Mac caches the disks in its memory." : nil)
+                }
             }
         }
         .formStyle(.grouped)
@@ -297,6 +302,14 @@ struct StoragePane: View {
         .confirmationDialog("Move disks to \(confirmMove ?? "")?", isPresented: Binding(get: { confirmMove != nil }, set: { if !$0 { confirmMove = nil } })) {
             Button("Move") { if let d = confirmMove { vm.moveDisks(to: d) } }
         } message: { Text("The disks and their snapshots are copied, verified, then the old copies are removed. This can take a while.") }
+    }
+
+    var syncNote: String {
+        switch vm.draft.storage.sync {
+        case .full: "Safest: every write reaches the drive."
+        case .fsync: "Faster on external drives."
+        case .none: "Fastest, but a crash can lose recent writes."
+        }
     }
 
     var moveTargets: [Drive] {
@@ -356,45 +369,48 @@ struct NetworkPane: View {
         Form {
             Section("Connection") {
                 Picker(selection: $vm.draft.network.mode) {
-                    Text("vmac router (internet, not this Mac or LAN)").tag(NetworkMode.vmac)
-                    Text("NAT (shared with this Mac)").tag(NetworkMode.nat)
+                    Text("vmac router").tag(NetworkMode.vmac)
+                    Text("NAT").tag(NetworkMode.nat)
                     Text("None").tag(NetworkMode.none)
-                } label: { SettingLabel("Mode", key: "network.mode", vm: vm) }
+                } label: {
+                    SettingLabel("Mode", key: "network.mode", vm: vm, note: modeNote, noteTint: vm.draft.network.mode == .none ? .orange : .secondary)
+                }
                 LabeledContent { TextField("", text: $vm.draft.network.mac).font(.body.monospaced()) }
                     label: { SettingLabel("MAC address", key: "network.mac", vm: vm) }
-                if vm.draft.network.mode == .none {
-                    Text("Without network there's no SSH: exec, cp and macOS settings stop working.").font(.caption).foregroundStyle(.orange)
-                }
-                if vm.draft.network.mode == .nat {
-                    Text("With NAT the guest can reach services on this Mac and devices on your LAN. The vmac router can limit that.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             if vm.draft.network.mode == .vmac {
                 Section {
                     Toggle("Internet", isOn: netKeyword("internet", allowedByDefault: true))
-                    Toggle("This Mac (as host.vmac.internal)", isOn: netKeyword("host", allowedByDefault: false))
+                    Toggle("This Mac (host.vmac.internal)", isOn: netKeyword("host", allowedByDefault: false))
                     Toggle("Local network", isOn: netKeyword("lan", allowedByDefault: false))
-                    LabeledContent("Also allow") {
+                    LabeledContent("Allow") {
                         TextField("", text: netList(\.allow), prompt: Text("github.com, 192.168.1.20"))
                     }
-                    LabeledContent("Also block") {
+                    LabeledContent("Block") {
                         TextField("", text: netList(\.block), prompt: Text("example.com, 1.2.3.0/24"))
                     }
-                } header: { SettingLabel("What the VM may reach", key: "network.allow", vm: vm) } footer: {
-                    Text("Names cover their subdomains. Rules reach a running VM when you save.")
-                }
+                } header: { SettingLabel("Access", key: "network.allow", vm: vm) }
                 Section {
-                    LabeledContent("Port forwards") {
+                    LabeledContent {
                         TextField("", text: netList(\.forward, keywords: false), prompt: Text("8080:80"))
+                    } label: {
+                        Text("Ports")
+                        InfoNote("8080:80 sends this Mac's port 8080 to the VM's port 80.")
                     }
                     Toggle(isOn: $vm.draft.network.log) { SettingLabel("Traffic log", key: "network.log", vm: vm) }
-                } header: { Text("From this Mac") } footer: {
-                    Text("A forward like 8080:80 lets this Mac's 127.0.0.1:8080 reach the guest's port 80. `vmac net log` shows the traffic.")
-                }
+                } header: { Text("Forwarding") }
             }
         }
         .formStyle(.grouped)
+    }
+
+    var modeNote: String? {
+        switch vm.draft.network.mode {
+        case .vmac: "Internet only, unless the rules below allow more."
+        case .nat: "Shares this Mac's connection; can reach this Mac and your LAN."
+        case .none: "No network, so no SSH, exec, cp or macOS settings."
+        case .bridged: nil
+        }
     }
 
     /// host / lan / internet as toggles over the allow and block lists.
@@ -429,23 +445,20 @@ struct DevicesPane: View {
     var body: some View {
         Form {
             Section("Sound") {
-                Toggle(isOn: $vm.draft.audio.output) { SettingLabel("Sound output", key: "audio.output", vm: vm) }
-                Toggle(isOn: $vm.draft.audio.input) { SettingLabel("Microphone input", key: "audio.input", vm: vm) }
+                Toggle(isOn: $vm.draft.audio.output) { SettingLabel("Speakers", key: "audio.output", vm: vm) }
+                Toggle(isOn: $vm.draft.audio.input) { SettingLabel("Microphone", key: "audio.input", vm: vm) }
             }
-            Section("Keyboard") {
+            Section("Input") {
                 Picker(selection: $vm.draft.keyboard) {
-                    Text("Mac keyboard").tag(KeyboardKind.mac); Text("USB keyboard").tag(KeyboardKind.usb)
-                } label: { SettingLabel("Type", key: "keyboard", vm: vm) }
-            }
-            Section {
+                    Text("Mac").tag(KeyboardKind.mac); Text("USB").tag(KeyboardKind.usb)
+                } label: { SettingLabel("Keyboard", key: "keyboard", vm: vm) }
                 Toggle(isOn: Binding(get: { vm.draft.pointer.contains(.trackpad) }, set: { setPointer(.trackpad, $0) })) {
-                    SettingLabel("Trackpad (gestures)", key: "pointer", vm: vm)
+                    SettingLabel("Trackpad", key: "pointer", vm: vm)
                 }
                 Toggle(isOn: Binding(get: { vm.draft.pointer.contains(.absolute) }, set: { setPointer(.absolute, $0) })) {
                     Text("Absolute pointer")
+                    if !vm.draft.pointer.contains(.absolute) { InfoNote("Agents need it.", tint: .orange) }
                 }
-            } header: { Text("Pointer") } footer: {
-                Text("Agents need the absolute pointer. At least one stays on.")
             }
         }
         .formStyle(.grouped)

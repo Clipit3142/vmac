@@ -175,14 +175,13 @@ struct GeneralTab: View {
             Section("Window") {
                 Picker(selection: $vm.draft.window.inputMode) {
                     Text("Shared").tag(InputMode.shared)
-                    Text("View only (agent has control)").tag(InputMode.api)
-                    Text("Agents locked out").tag(InputMode.user)
-                } label: { SettingLabel("Input", key: "window.inputMode", vm: vm) }
-                Toggle(isOn: $vm.draft.window.captureSystemKeys) { SettingLabel("Send system shortcuts to the guest", key: "window.captureSystemKeys", vm: vm) }
+                    Text("View only").tag(InputMode.api)
+                    Text("Locked").tag(InputMode.user)
+                } label: { SettingLabel("Input", key: "window.inputMode", vm: vm, note: inputNote) }
+                Toggle(isOn: $vm.draft.window.captureSystemKeys) { SettingLabel("System shortcuts", key: "window.captureSystemKeys", vm: vm) }
                 LabeledContent {
                     TextField("", text: $vm.draft.window.screen, prompt: Text("main"))
-                } label: { SettingLabel("Screen", key: "window.screen", vm: vm) }
-                CapNote(text: "main, external, a number or part of a monitor's name (vmac view --list-screens lists them).")
+                } label: { SettingLabel("Screen", key: "window.screen", vm: vm, note: "main, external, a number, or a monitor's name.") }
             }
             Section {
                 ForEach($vm.draft.shares.indices, id: \.self) { i in
@@ -197,21 +196,26 @@ struct GeneralTab: View {
                     }
                 }
                 Button("Add Folder…") { addShare() }
-            } header: { SettingLabel("Shared folders", key: "shares", vm: vm) } footer: {
-                Text("Read-only unless you untick it. The guest sees them under /Volumes/My Shared Files.")
-            }
+                if !vm.draft.shares.isEmpty { InfoNote("In the guest: /Volumes/My Shared Files") }
+            } header: { SettingLabel("Shared folders", key: "shares", vm: vm) }
             Section {
                 Picker(selection: $vm.draft.clipboard) {
                     Text("Off").tag(ClipboardMode.off)
                     Text("Host → guest").tag(ClipboardMode.hostToGuest)
                     Text("Both ways").tag(ClipboardMode.both)
-                } label: { SettingLabel("Clipboard", key: "clipboard", vm: vm) }
+                } label: { SettingLabel("Clipboard", key: "clipboard", vm: vm, note: "Coming later; vmac clipboard copies on demand.") }
                     .disabled(true)
-            } footer: {
-                Text("Automatic clipboard sync comes in a later version; `vmac clipboard` copies on demand.")
             }
         }
         .formStyle(.grouped)
+    }
+
+    var inputNote: String {
+        switch vm.draft.window.inputMode {
+        case .shared: "You and agents can both control it."
+        case .api: "Agents control it; you watch."
+        case .user: "Only you; agents are locked out."
+        }
     }
 
     func addShare() {
@@ -238,8 +242,8 @@ struct MacOSTab: View {
         Form {
             Section {
                 HStack(alignment: .firstTextBaseline) {
-                    Label("These are set inside the VM's macOS. Save, then apply them to the running VM.", systemImage: "info.circle")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Label("Set inside the VM's macOS.", systemImage: "info.circle")
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button("Apply to VM") { vm.applyGuestSettings() }
                         .disabled(vm.state != .running || vm.isDirty || vm.isBusy)
@@ -255,12 +259,12 @@ struct MacOSTab: View {
                 } label: { SettingLabel("Time zone", key: "region.timezone", vm: vm) }
                 LabeledContent {
                     OrderedChoices(title: "Languages", items: RegionCatalog.languages, values: $vm.draft.region.languages)
-                } label: { SettingLabel("Preferred languages", key: "region.languages", vm: vm) }
+                } label: { SettingLabel("Languages", key: "region.languages", vm: vm) }
                 LabeledContent {
                     OrderedChoices(title: "Keyboard layouts", items: RegionCatalog.keyboardLayouts.map { .init(id: $0, name: $0) }, values: $vm.draft.region.keyboardLayouts)
-                } label: { SettingLabel("Keyboard layouts", key: "region.keyboardLayouts", vm: vm) }
-                if vm.draft.region.keyboardLayouts != ["U.S."] {
-                    CapNote(text: "Keyboard layouts other than U.S. are saved but not applied yet (they need vmac-agent).")
+                } label: {
+                    SettingLabel("Keyboard layouts", key: "region.keyboardLayouts", vm: vm,
+                                 note: vm.draft.region.keyboardLayouts != ["U.S."] ? "Only U.S. is applied for now." : nil, noteTint: .orange)
                 }
             }
             Section("Formats") {
@@ -273,9 +277,9 @@ struct MacOSTab: View {
                 Toggle(isOn: $vm.draft.region.clock24h) { SettingLabel("24-hour clock", key: "region.clock24h", vm: vm) }
                 Picker(selection: $vm.draft.region.firstWeekday) {
                     ForEach(["monday", "sunday", "saturday"], id: \.self) { Text($0.capitalized).tag($0) }
-                } label: { SettingLabel("First day of week", key: "region.firstWeekday", vm: vm) }
+                } label: { SettingLabel("Week starts on", key: "region.firstWeekday", vm: vm) }
             }
-            Section("Appearance") {
+            Section {
                 Picker(selection: $vm.draft.guest.appearance) {
                     Text("Light").tag("light"); Text("Dark").tag("dark")
                 } label: { SettingLabel("Appearance", key: "guest.appearance", vm: vm) }
@@ -283,12 +287,12 @@ struct MacOSTab: View {
             }
             Section("Behavior") {
                 Toggle(isOn: $vm.draft.guest.automationDefaults) {
-                    SettingLabel("Automation-friendly defaults", key: "guest.automationDefaults", vm: vm)
-                    Text("Autocorrect, smart quotes and animations off; no sleep, screen saver or \"What's New\" prompts. Makes the guest predictable for agents and scripts.")
+                    SettingLabel("Automation defaults", key: "guest.automationDefaults", vm: vm)
+                    Text("No autocorrect, animations, sleep or prompts.")
                 }
                 Toggle(isOn: $vm.draft.performance.leanGuest) {
                     SettingLabel("Lean guest", key: "performance.leanGuest", vm: vm)
-                    Text("Siri, suggestions, Game Center, analytics, Time Machine and update checks off.")
+                    Text("No Siri, analytics, Time Machine or update checks.")
                 }
             }
             Section("Account") {
@@ -298,8 +302,8 @@ struct MacOSTab: View {
                 } label: { SettingLabel("Computer name", key: "region.hostname", vm: vm) }
                 LabeledContent { Text(vm.saved.user.username) } label: { SettingLabel("User", key: "user.username", vm: vm) }
                 LabeledContent { Text(vm.saved.user.fullName) } label: { SettingLabel("Full name", key: "user.fullName", vm: vm) }
-                LabeledContent { Text(vm.saved.user.autoLogin ? "On" : "Off") } label: { SettingLabel("Log in automatically", key: "user.autoLogin", vm: vm) }
-                LabeledContent { Text(vm.saved.user.sudoNoPassword ? "On" : "Off") } label: { SettingLabel("sudo without password", key: "user.sudoNoPassword", vm: vm) }
+                LabeledContent { Text(vm.saved.user.autoLogin ? "On" : "Off") } label: { SettingLabel("Automatic login", key: "user.autoLogin", vm: vm) }
+                LabeledContent { Text(vm.saved.user.sudoNoPassword ? "On" : "Off") } label: { SettingLabel("Passwordless sudo", key: "user.sudoNoPassword", vm: vm) }
             }
         }
         .formStyle(.grouped)
@@ -330,15 +334,11 @@ struct SnapshotsTab: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!vm.canEditDisks || !nameOK)
                 }
-                Text(vm.canEditDisks ? "Saves the disks as they are now. Instant, and it takes almost no space until the VM changes."
-                                     : vm.state == .suspended ? "Shut the VM down to save a snapshot (a suspended session isn't part of it)."
-                                                              : "Stop the VM to save a snapshot.")
-                    .font(.caption).foregroundStyle(nameOK || newName.isEmpty ? Color.secondary : Color.red)
+                if !vm.canEditDisks { InfoNote(vm.state == .suspended ? "Shut the VM down first." : "Stop the VM first.") }
                 if !newName.isEmpty && !nameOK {
-                    Text(vm.snapshots.contains(newName) ? "There's already a snapshot with that name." : "Use letters, digits, - _ and . (up to 64).")
-                        .font(.caption).foregroundStyle(.red)
+                    InfoNote(vm.snapshots.contains(newName) ? "That name is taken." : "Letters, digits, - _ and . only.", tint: .red)
                 }
-            } header: { Text("Save the current system") }
+            } header: { Text("New snapshot") }
             Section {
                 if vm.snapshots.isEmpty {
                     Text("No snapshots yet").foregroundStyle(.secondary)
@@ -358,27 +358,23 @@ struct SnapshotsTab: View {
                             .buttonStyle(.borderless).help("Delete snapshot").disabled(vm.isBusy)
                     }
                 }
-            } header: { Text("Saved snapshots") } footer: {
-                Text("Restoring puts the disks back as they were; everything since is lost. 'clean' is the system as it was created; `vmac reset` goes back to it.")
-            }
+            } header: { Text("Saved") }
             if vm.state == .suspended {
                 Section {
                     LabeledContent("Location", value: Paths.tildify(vm.bundle.stateURL.path))
                     LabeledContent("Size", value: DiskMover.allocated(vm.bundle.stateURL).description)
                     HStack {
-                        Text("Resuming brings back open apps. Discard it to boot fresh next time.").font(.caption).foregroundStyle(.secondary)
+                        InfoNote("Discard it to boot fresh next time.")
                         Spacer()
                         Button("Discard…", role: .destructive) { confirmDiscard = true }
                     }
                 } header: { Text("Suspended session") }
             }
             Section {
-                HStack {
-                    Text("Make a separate VM from this one, or from one of its snapshots.").foregroundStyle(.secondary)
-                    Spacer()
+                LabeledContent("New VM from this one") {
                     Button("Clone…") { library.cloning = vm }.disabled(vm.isBusy)
                 }
-            } header: { Text("Copies") }
+            }
         }
         .formStyle(.grouped)
         .confirmationDialog("Restore snapshot \(confirmRestore ?? "")?", isPresented: Binding(get: { confirmRestore != nil }, set: { if !$0 { confirmRestore = nil } })) {
@@ -447,29 +443,25 @@ struct AdvancedTab: View {
                         Text(o.risk)
                     }
                 }
-            } header: { Text("Cap overrides") } footer: {
-                Text("Soft caps keep the host usable. Hard limits (host cores, host RAM, 2 running VMs) can't be lifted.")
-            }
+            } header: { Text("Overrides") }
             Section {
                 HStack {
                     Button("Open vmac.json") { NSWorkspace.shared.open(vm.bundle.configURL) }
                     Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([vm.bundle.configURL]) }
                     Button("Open Host Log") { NSWorkspace.shared.open(vm.bundle.hostLogURL) }
                 }
-            } header: { Text("Files") } footer: {
-                Text("Every setting here lives in vmac.json in the VM's folder; `vmac config set` changes it from the terminal.")
-            }
+            } header: { Text("Files") }
         }
         .formStyle(.grouped)
     }
 
     struct OverrideInfo { var key: String; var title: String; var risk: String }
     static let overrides = [
-        OverrideInfo(key: "cpu", title: "CPU above host cores − 1", risk: "The host may stutter under load."),
-        OverrideInfo(key: "memory", title: "Memory above host RAM − 2G", risk: "The host may swap heavily."),
-        OverrideInfo(key: "display", title: "Display larger than any screen", risk: "The guest may not offer that mode."),
-        OverrideInfo(key: "disk", title: "Disks larger than free space", risk: "The guest can fill the drive; vmac pauses it when space runs low."),
-        OverrideInfo(key: "nonApfsDisks", title: "Disks on non-APFS drives", risk: "No sparse files or snapshots: images take their full size."),
+        OverrideInfo(key: "cpu", title: "More CPU cores", risk: "The Mac may stutter under load."),
+        OverrideInfo(key: "memory", title: "More memory", risk: "The Mac may swap heavily."),
+        OverrideInfo(key: "display", title: "Larger display", risk: "The guest may not offer that mode."),
+        OverrideInfo(key: "disk", title: "Larger disks", risk: "The VM can fill the drive; vmac pauses it first."),
+        OverrideInfo(key: "nonApfsDisks", title: "Non-APFS drives", risk: "No snapshots, and disks take their full size."),
     ]
 
     func binding(_ key: String) -> Binding<Bool> {

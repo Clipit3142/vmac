@@ -25,13 +25,15 @@ struct AddDiskSheet: View {
                         Text("\(Int(sizeGiB))G").monospacedDigit().frame(width: 60, alignment: .trailing)
                     }
                 }
-                Picker("Drive", selection: $drive) {
-                    Text("Fastest with room").tag("auto")
-                    ForEach(eligible, id: \.volumeUUID) { Text("\($0.name) — \($0.usable.description) usable").tag($0.name) }
+                Picker(selection: $drive) {
+                    Text("Automatic").tag("auto")
+                    ForEach(eligible, id: \.volumeUUID) { Text($0.name).tag($0.name) }
+                } label: {
+                    Text("Drive")
+                    InfoNote(drive == "auto" ? "The VM's first drive with room." : eligible.first { $0.name == drive }.map { "\($0.usable.description) usable" } ?? "")
                 }
-                TextField("Name in the guest", text: $label, prompt: Text(defaultLabel))
-                Text("Sparse: it only takes space as the guest writes. The guest formats it at its next start and links it as ~/\(linkName).")
-                    .font(.caption).foregroundStyle(.secondary)
+                TextField("Name", text: $label, prompt: Text(defaultLabel))
+                InfoNote("Formatted at the next start; in the guest at ~/\(linkName).")
             }
             .formStyle(.grouped)
             HStack {
@@ -78,12 +80,9 @@ struct GrowDiskSheet: View {
                     }
                 }
                 LabeledContent("Now", value: disk.size.description)
-                Text(name == "boot"
-                     ? "macOS keeps its recovery partition at the end of the disk; vmac moves it to the new end first, verifies it, and keeps a backup until it's done. The guest grows its volume at the next start. Disks can't shrink."
-                     : "The guest grows the volume at its next start. Disks can't shrink.")
-                    .font(.caption).foregroundStyle(.secondary)
+                InfoNote("The guest grows it at the next start. Disks can't shrink.")
                 if !vm.snapshots.isEmpty {
-                    Text("Snapshots keep the old size; restoring one shrinks the disk back.").font(.caption).foregroundStyle(.orange)
+                    InfoNote("Restoring an older snapshot shrinks it back.", tint: .orange)
                 }
             }
             .formStyle(.grouped)
@@ -129,12 +128,11 @@ struct CloneSheet: View {
                     }
                 }
                 Picker("Copy", selection: $source) {
-                    Text("Its disks as they are now").tag("current")
+                    Text("Current state").tag("current")
                     ForEach(vm.snapshots, id: \.self) { Text("Snapshot \($0)").tag($0) }
                 }
                 if let p = problem, !name.isEmpty { Text(p).font(.caption).foregroundStyle(.red) }
-                Text("Disks on the same drive become APFS clones: instant, sharing space until either VM writes. The clone gets its own machine ID, network address and host name, the same account and password, and its own clean snapshot.")
-                    .font(.caption).foregroundStyle(.secondary)
+                InfoNote("Instant on the same drive; it gets its own machine ID and network address.")
             }
             .formStyle(.grouped)
             HStack {

@@ -15,7 +15,7 @@ struct DriveRankList: View {
     /// What automatic means right now (the pool, fastest first).
     let automatic: [Drive]
     /// Shown when every drive has been removed.
-    var emptyWarning = "No drives selected. This VM won't start, and can't get new disks, until you add one below."
+    var emptyWarning = "No drives. The VM won't start until you add one."
 
     @State private var dragKey: String?
     @State private var dragOffset: CGFloat = 0
@@ -42,8 +42,7 @@ struct DriveRankList: View {
                 }
             })) {
                 Text("Choose and rank drives")
-                Text(isCustom ? "New disks go on drive 1 while it has room, then drive 2, and so on. Drag a drive to change its place."
-                              : "Automatic: every drive in the storage pool, fastest first. Drag or sort to choose your own order.")
+                Text(isCustom ? "New disks go on drive 1, then the next when it's full." : "Automatic: the storage pool, fastest first.")
             }
             HStack(spacing: 6) {
                 Text("Sort by").foregroundStyle(.secondary)
@@ -68,8 +67,7 @@ struct DriveRankList: View {
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            Text("Existing disks stay where they are; Move Disks To… moves them. Drives that aren't connected are skipped.")
-                .font(.caption).foregroundStyle(.secondary)
+            InfoNote("Only new disks follow this order.")
         }
     }
 
@@ -259,7 +257,7 @@ struct DriveCard<Controls: View>: View {
                         .font(.caption).monospacedDigit().lineLimit(1)
                         .foregroundStyle(d.diskProblem() == nil ? Color.secondary : Color.orange)
                 } else {
-                    Text("Not connected; skipped until it is").font(.caption).foregroundStyle(.red)
+                    Text("Not connected").font(.caption).foregroundStyle(.red)
                 }
             }
             Spacer(minLength: 8)

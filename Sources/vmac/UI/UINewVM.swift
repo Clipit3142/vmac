@@ -81,8 +81,7 @@ struct NewVMSheet: View {
                         Button("Choose…") { chooseFolder() }
                     }
                 }
-                Text("The VM is a folder named after it, holding its settings and password. Hardware lets you choose and rank the drives its disks go on.")
-                    .font(.caption).foregroundStyle(.secondary)
+
             }
             Section {
                 Picker("Profile", selection: $o.profile) {
@@ -91,7 +90,7 @@ struct NewVMSheet: View {
                     Text("Desktop").tag(PerfProfile.desktop)
                 }
                 .pickerStyle(.segmented)
-                Text(o.profile.summary).font(.caption).foregroundStyle(.secondary)
+                InfoNote(o.profile.summary)
             }
         }
     }
@@ -99,7 +98,7 @@ struct NewVMSheet: View {
     var hardware: some View {
         let caps = Caps(host: library.host, memoryInUse: RunningVMs.memoryInUse())
         return Group {
-            Section("Processor and memory") {
+            Section("CPU & Memory") {
                 LabeledContent("CPU") {
                     HStack {
                         Slider(value: Binding(get: { Double(cpu) }, set: { cpu = Int($0.rounded()) }), in: 2...Double(max(3, caps.hardMaxCPU)), step: 1)
@@ -112,7 +111,6 @@ struct NewVMSheet: View {
                         Text("\(Int(memoryGiB))G").monospacedDigit().frame(width: 70, alignment: .trailing)
                     }
                 }
-                CapNote(text: "Caps: \(caps.softMaxCPU) CPU, \(caps.softMaxMemory) memory. Going above needs an override (Review shows the risk).")
             }
             Section("Disk") {
                 LabeledContent("Size") {
@@ -121,18 +119,18 @@ struct NewVMSheet: View {
                         Text("\(Int(diskGiB))G").monospacedDigit().frame(width: 70, alignment: .trailing)
                     }
                 }
-                CapNote(text: "Sparse: it only uses space as the guest writes (a fresh macOS takes about 30G). If it doesn't fit the first drive below, the rest becomes a data disk on the next one.")
+                InfoNote("Grows as the guest writes; a fresh macOS takes about 30G.")
             }
             Section("Drives") {
                 DriveRankList(refs: $driveRefs, custom: $customDrives, drives: library.drives, automatic: library.poolOrder,
-                              emptyWarning: "No drives selected. Add one below, or turn off Choose and rank drives, to create the VM.")
+                              emptyWarning: "No drives. Add one to create the VM.")
             }
             Section("Display") {
                 Picker("Resolution", selection: $displayID) {
-                    Text("Profile default").tag("profile")
+                    Text("Default").tag("profile")
                     ForEach(DisplayPreset.all) { Text($0.name).tag($0.id) }
                 }
-                Toggle("Sound output", isOn: Binding(get: { o.audio ?? (o.profile != .agent) }, set: { o.audio = $0 }))
+                Toggle("Speakers", isOn: Binding(get: { o.audio ?? (o.profile != .agent) }, set: { o.audio = $0 }))
             }
         }
     }
@@ -142,7 +140,7 @@ struct NewVMSheet: View {
             Section {
                 Toggle("Use this Mac's region", isOn: Binding(get: { !useRegion }, set: { useRegion = !$0 }))
                 if useRegion {
-                    LabeledContent("Region format") {
+                    LabeledContent("Region") {
                         SearchPicker(title: "Regions", items: RegionCatalog.locales, selection: o.locale ?? Locale.current.identifier) { o.locale = $0 }
                     }
                     LabeledContent("Time zone") {
@@ -161,17 +159,19 @@ struct NewVMSheet: View {
             Section("Account") {
                 LabeledContent("User", value: "admin")
                 TextField("Full name", text: Binding(get: { o.fullName ?? "" }, set: { o.fullName = $0.isEmpty ? nil : $0 }), prompt: Text("Admin"))
-                SecureField("Password", text: $password, prompt: Text("random, saved in credentials.json"))
-                Toggle("sudo without a password", isOn: $o.sudoNoPassword)
-                if o.sudoNoPassword { Text("Anything running as admin in the guest can become root.").font(.caption).foregroundStyle(.orange) }
+                SecureField("Password", text: $password, prompt: Text("random"))
+                Toggle(isOn: $o.sudoNoPassword) {
+                    Text("Passwordless sudo")
+                    if o.sudoNoPassword { InfoNote("Anything running as admin can become root.", tint: .orange) }
+                }
             }
             Section("Guest") {
                 Picker("Appearance", selection: Binding(get: { o.appearance ?? "light" }, set: { o.appearance = $0 })) {
                     Text("Light").tag("light"); Text("Dark").tag("dark")
                 }
-                Toggle("Automation-friendly defaults", isOn: $o.automationDefaults)
-                Toggle("Warm clean snapshot (+5–15 min, faster resets)", isOn: $o.warmSnapshot)
-                Toggle("Keep the macOS installer for the next VM", isOn: $o.keepIPSW)
+                Toggle("Automation defaults", isOn: $o.automationDefaults)
+                Toggle(isOn: $o.warmSnapshot) { Text("Warm snapshot"); Text("Faster resets; adds 5–15 minutes now.") }
+                Toggle(isOn: $o.keepIPSW) { Text("Keep installer"); Text("Reused by the next VM.") }
             }
         }
     }
@@ -182,7 +182,7 @@ struct NewVMSheet: View {
                 Text("vmac " + o.arguments().map(OverviewTab.shellQuote).joined(separator: " "))
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
-            Section("What it will do") {
+            Section("Plan") {
                 if previewing {
                     HStack { ProgressView().controlSize(.small); Text("Checking caps, installer and drives…") }
                 } else if let p = preview {
@@ -200,8 +200,7 @@ struct NewVMSheet: View {
                 if let e = startError { Text(e).foregroundStyle(.red) }
             }
             Section {
-                Text("Creating takes 20–40 minutes (installer download, macOS install, first boot\(o.warmSnapshot ? ", warm-up" : "")). It keeps going if you close this window.")
-                    .font(.caption).foregroundStyle(.secondary)
+                InfoNote("Takes 20–40 minutes and keeps going if you close this window.")
             }
         }
         .task(id: step) { runPreview() }

@@ -90,10 +90,10 @@ extension PerfProfile {
 
     public var summary: String {
         switch self {
-        case .agent: "headless LLM-driven VMs: 1440×900 at 1×, no audio, stop = suspend"
-        case .balanced: "general use: headless by default, real shutdown"
-        case .desktop: "using it yourself: opens in a window, display follows it, real shutdown"
-        case .custom: "your own mix of settings"
+        case .agent: "For agents: headless, 1440×900, no sound, suspends when stopped."
+        case .balanced: "Headless by default; shuts down when stopped."
+        case .desktop: "For you: opens in a window that sets the display size."
+        case .custom: "Your own mix of settings."
         }
     }
 }
