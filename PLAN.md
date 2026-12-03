@@ -235,7 +235,7 @@ sparse files or clones, so they can only hold the **IPSW cache**, never VM disks
   figure for the chip and capacity (`AppleSSD`, from published Blackmagic results; e.g. M2 256G about 1,580 MB/s
   because it has one NAND package, M5 about 6,300+), which also feeds the speed ranking. Measured on this
   M2 MacBook Air 512G: 3,143 MB/s read, 1,040 write, 13,565 random IOPS (the disk was nearly full).
-- Settings window: a ranked drive list (Storage tab; Hardware step of New VM) with drag and drop, arrow buttons
+- Settings window: a ranked drive list (Hardware › Storage; Hardware step of New VM) with drag and drop, arrow buttons
   (and VoiceOver actions), sort buttons, and per drive its kind, file system, speed (measured or estimated),
   capacity, usable space and a usage bar. Dragging moves the card itself (lifted, following the pointer) while
   the others spring out of its way and the rank badges update live; trackpad haptics mark each new slot.
@@ -612,17 +612,26 @@ setting can't be valid in one and rejected in the other.
   "shot" scale agents' coordinates depend on.
 - **Edits** stay in a per-VM draft until Save; vmac.json changed elsewhere reloads when there's no draft, or
   shows "changed on disk". Quitting with unsaved drafts asks first.
-- **Tabs:** Overview (live thumbnail, state, IP, copy password / ssh command), Hardware (CPU and memory
-  sliders with cap, performance cores and hard limit; inline override with its risk; display presets incl.
-  "match this screen"; graphics; audio), Storage (disks with real usage and drive, Move Disks To…, sync and
-  caching, snapshots take/restore/delete, saved session size/location/discard, drives with rank and free
-  bar), Region (searchable locale/time zone pickers and ordered language/keyboard lists from macOS's own
-  lists, units etc., Apply to VM), Guest (appearance, automation defaults, lean guest, clipboard (disabled:
-  not implemented yet), account read-only), Performance (profile, stop action, opens as, screen capture,
-  saved-session drive, warm snapshot, last cold start/resume/benchmark, host pressure and `perf`
-  suggestions, Run Benchmark), Advanced (overrides with risks, network, shared folders, input devices,
-  window input mode/system keys/screen, open vmac.json). VMac ▸ Settings (⌘,) edits the storage pool.
-- **Checking without clicks:** hidden `__ui` options `--tab <name>`, `--new-vm`, `--edit key=value` and
+- **Tabs** (regrouped after P11, so each answers one question):
+  - Overview: live thumbnail and state, macOS version, folder; "At a glance" rows (CPU & memory, display,
+    storage, network, snapshots, performance) that open where each is set; IP, user, copy password / ssh.
+  - General: name and folder; window input mode, system keys, screen; shared folders; clipboard (disabled:
+    not implemented yet).
+  - Hardware, with an icon bar for its subsections (a dot marks one with unsaved changes): CPU & Memory
+    (sliders with cap, performance cores and hard limit; inline override with its risk), Display (presets
+    incl. "match this screen", graphics), Storage (disks with real usage and drive, add/grow/remove, Move
+    Disks To…, drive priority, sync and caching), Network (mode, MAC, what the VM may reach, forwards, log),
+    Sound & Input (audio, keyboard, pointer).
+  - macOS: what's set inside the guest, with Apply to VM at the top: Language & Region (searchable pickers,
+    ordered language/keyboard lists), Formats, Appearance, Behavior (automation defaults, lean guest),
+    Account (computer name; user read-only).
+  - Snapshots: save the current system (name defaults to the date and time), saved snapshots newest first
+    with when they were taken, Restore/Delete, the suspended session, Clone.
+  - Performance (profile, stop action, opens as, screen capture, saved-session drive, warm snapshot, last
+    cold start/resume/benchmark, host pressure and `perf` suggestions, Run Benchmark), Advanced (overrides
+    with risks, vmac.json, host log). VMac ▸ Settings (⌘,) edits the storage pool and lists the drives.
+- **Checking without clicks:** hidden `__ui` options `--tab <name>` (a tab or a Hardware subsection, e.g.
+  `storage`), `--new-vm`, `--edit key=value` and
   `--snapshot <dir>` (renders the windows to PNG, then quits; works with the screen off).
 
 ---

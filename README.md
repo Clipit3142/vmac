@@ -73,8 +73,8 @@ vmac create big --drives T7,internal --disk 300G   # boot disk on T7 if it fits,
 - **Drive priority**: each VM has its own ranked list of drives (any mounted APFS drive, not only pooled
   ones). New disks go on the first drive with room; when it's full, the next one is used. That covers the
   boot disk and overflow at create, and `disk add`. Existing disks stay put (`disk move` moves them). With
-  no list a VM uses the storage pool, fastest first. In `vmac ui` (Storage tab, and Hardware when creating
-  a VM) drag drives to rank them, or use the arrows and the Speed / Free space / Capacity / Name buttons.
+  no list a VM uses the storage pool, fastest first. In `vmac ui` (Hardware › Storage, and the Hardware step when
+  creating a VM) drag drives to rank them, or use the arrows and the Speed / Free space / Capacity / Name buttons.
 
 - **Clones** get their own machine ID, MAC address, API token and host name (applied at the first start),
   keep the source's account and password, and get a `clean` snapshot of their own. Disks on the same drive
@@ -135,8 +135,17 @@ vmac create bot --block internet --allow pypi.org --forward 2222:22   # rules fr
 
 `vmac ui` opens a native window (it detaches, so the terminal returns; running it again brings the window
 forward, `--vm dev` selects a VM). The sidebar lists registered VMs and those below the folder you ran it in,
-with their state and a live thumbnail of running ones. Each VM has tabs for Overview, Hardware, Storage,
-Region, Guest, Performance and Advanced:
+with their state and a live thumbnail of running ones. Each VM has these tabs:
+
+- **Overview**: the live view, state and a row per area (CPU & memory, display, storage, network,
+  snapshots, performance) that opens where it's set, plus the IP, user, password and SSH command.
+- **General**: name, window behaviour, shared folders and clipboard.
+- **Hardware**: CPU & Memory, Display, Storage, Network, and Sound & Input, picked from the icons at the top.
+- **macOS**: what's set inside the guest: language and region, formats, appearance, behaviour, account.
+- **Snapshots**: save the current system, go back to a saved one, or clone it into a new VM.
+- **Performance** and **Advanced**: profile, stop action and benchmarks; cap overrides and vmac.json.
+
+How the window works:
 
 - Edits stay in the window until you press Save (⌘S). They're checked with the same rules as `vmac config
   set`: caps are shown under the CPU, memory and display controls, going over one asks for its override
@@ -145,8 +154,8 @@ Region, Guest, Performance and Advanced:
   guest" for region and guest settings (Apply to VM runs `vmac config apply`).
 - Start, stop, show window, snapshots, disk moves and the benchmark run the same `vmac` commands you'd type.
   Their output shows in the bar at the bottom.
-- The Storage tab adds, grows and removes data disks (⋯ next to each disk) and shows guest steps waiting
-  for the next start. Clone (⌘D, or Clone… under Snapshots) copies the VM or one of its snapshots. Saving
+- Hardware › Storage adds, grows and removes data disks (⋯ next to each disk) and shows guest steps waiting
+  for the next start. Clone (⌘D, or Clone… in Snapshots) copies the VM or one of its snapshots. Saving
   a change to shared folders applies it to a running VM when possible.
 - New VM (⌘N) walks through name, profile, hardware, region and account. The review step runs `vmac create
   --dry-run` with those choices, so it shows exactly the placement and caps the real run will use. Creation

@@ -161,9 +161,34 @@ struct StateLabel: View {
 // MARK: detail
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case overview = "Overview", hardware = "Hardware", storage = "Storage", region = "Region",
-         guest = "Guest", performance = "Performance", advanced = "Advanced"
+    case overview, general, hardware, macos, snapshots, performance, advanced
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: "Overview"
+        case .general: "General"
+        case .hardware: "Hardware"
+        case .macos: "macOS"
+        case .snapshots: "Snapshots"
+        case .performance: "Performance"
+        case .advanced: "Advanced"
+        }
+    }
+
+    /// A tab by name, any case, also a Hardware subsection ("storage", "network") and the tab names used before
+    /// the sections were regrouped (Storage, Region, Guest).
+    static func parse(_ s: String) -> (tab: SettingsTab, pane: HardwarePane?)? {
+        let k = s.lowercased()
+        if let t = SettingsTab(rawValue: k) { return (t, nil) }
+        if let p = HardwarePane(rawValue: k) { return (.hardware, p) }
+        switch k {
+        case "region", "guest", "os": return (.macos, nil)
+        case "cpu", "memory": return (.hardware, .compute)
+        case "sound", "input", "audio": return (.hardware, .devices)
+        default: return nil
+        }
+    }
 }
 
 struct VMDetail: View {
@@ -177,13 +202,13 @@ struct VMDetail: View {
                 ContentUnavailableView("Can't read vmac.json", systemImage: "exclamationmark.triangle", description: Text(err))
             } else {
                 TabView(selection: $library.tab) {
-                    OverviewTab(vm: vm).tabItem { Text("Overview") }.tag(SettingsTab.overview)
-                    HardwareTab(vm: vm).tabItem { Text("Hardware") }.tag(SettingsTab.hardware)
-                    StorageTab(vm: vm).tabItem { Text("Storage") }.tag(SettingsTab.storage)
-                    RegionTab(vm: vm).tabItem { Text("Region") }.tag(SettingsTab.region)
-                    GuestTab(vm: vm).tabItem { Text("Guest") }.tag(SettingsTab.guest)
-                    PerformanceTab(vm: vm).tabItem { Text("Performance") }.tag(SettingsTab.performance)
-                    AdvancedTab(vm: vm).tabItem { Text("Advanced") }.tag(SettingsTab.advanced)
+                    OverviewTab(vm: vm).tabItem { Text(SettingsTab.overview.title) }.tag(SettingsTab.overview)
+                    GeneralTab(vm: vm).tabItem { Text(SettingsTab.general.title) }.tag(SettingsTab.general)
+                    HardwareTab(vm: vm).tabItem { Text(SettingsTab.hardware.title) }.tag(SettingsTab.hardware)
+                    MacOSTab(vm: vm).tabItem { Text(SettingsTab.macos.title) }.tag(SettingsTab.macos)
+                    SnapshotsTab(vm: vm).tabItem { Text(SettingsTab.snapshots.title) }.tag(SettingsTab.snapshots)
+                    PerformanceTab(vm: vm).tabItem { Text(SettingsTab.performance.title) }.tag(SettingsTab.performance)
+                    AdvancedTab(vm: vm).tabItem { Text(SettingsTab.advanced.title) }.tag(SettingsTab.advanced)
                 }
                 .padding(.top, 8)
                 StatusBar(vm: vm)
@@ -212,7 +237,7 @@ struct VMToolbar: ToolbarContent {
                 Button { vm.start(window: false) } label: {
                     Label(vm.state == .suspended ? "Resume" : "Start", systemImage: "play.fill")
                 }
-                .help(vm.saved.storage.hasNoDrives ? "No drives selected: add one in Settings › Storage to start this VM"
+                .help(vm.saved.storage.hasNoDrives ? "No drives selected: add one in Hardware › Storage to start this VM"
                       : vm.state == .suspended ? "Resume the saved session (⌘R)" : "Start headless (⌘R)")
                 .disabled(!vm.canStart)
             }
@@ -268,7 +293,7 @@ struct StatusBar: View {
                 }
             }
             if vm.saved.storage.hasNoDrives && !vm.isDirty {   // while editing, the check below says it
-                Label("No drives selected: this VM won't start until you add one in Settings › Storage.", systemImage: "exclamationmark.triangle.fill")
+                Label("No drives selected: this VM won't start until you add one in Hardware › Storage.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
             }
             if vm.changedOnDisk {

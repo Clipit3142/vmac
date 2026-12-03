@@ -82,7 +82,7 @@ enum UIEntry {
     static func main(_ args: [String]) -> Never {
         var root = FileManager.default.currentDirectoryPath
         var select: String?
-        var tab: SettingsTab?
+        var tab: (tab: SettingsTab, pane: HardwarePane?)?
         var newVM = false
         var edits: [String] = []
         var snapshotDir: String?
@@ -92,7 +92,7 @@ enum UIEntry {
             case "--root" where i + 1 < args.count: i += 1; root = args[i]
             case "--select" where i + 1 < args.count: i += 1; select = args[i]
             // For checking the window without clicking: open on a tab, or with the New VM sheet.
-            case "--tab" where i + 1 < args.count: i += 1; tab = SettingsTab(rawValue: args[i].capitalized)
+            case "--tab" where i + 1 < args.count: i += 1; tab = SettingsTab.parse(args[i])
             case "--new-vm": newVM = true
             case "--snapshot" where i + 1 < args.count: i += 1; snapshotDir = args[i]
             case "--edit" where i + 1 < args.count: i += 1; edits.append(args[i])
@@ -106,7 +106,7 @@ enum UIEntry {
             let lib = VMLibrary.shared
             lib.root = URL(fileURLWithPath: root)
             lib.pendingSelect = select
-            if let t = tab { lib.tab = t }
+            if let t = tab { lib.tab = t.tab; if let p = t.pane { lib.hardwarePane = p } }
             lib.showNewVM = newVM
             lib.pendingEdits = edits
             UIAppDelegate.snapshotDir = snapshotDir

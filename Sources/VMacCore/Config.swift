@@ -171,7 +171,7 @@ public struct StorageSpec: Codable, Sendable, Equatable {
     public func requireDrives(_ name: String) throws {
         guard hasNoDrives else { return }
         throw VMacError(.storage, "\(name) has no drives selected, so it won't start",
-                        hint: "add one with `vmac disk drives add <drive>` (or Settings › Storage), or go back to automatic with `vmac disk drives auto`")
+                        hint: "add one with `vmac disk drives add <drive>` (or Hardware › Storage in the app), or go back to automatic with `vmac disk drives auto`")
     }
 
     enum CodingKeys: String, CodingKey { case boot, data, sync, caching, drives, driveMode }

@@ -18,8 +18,12 @@ final class VMLibrary {
     var showNewVM = false
     /// The VM the Clone sheet is open for.
     var cloning: VMItem?
-    var tab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "") ?? .overview {
+    var tab: SettingsTab = SettingsTab.parse(UserDefaults.standard.string(forKey: "settingsTab") ?? "")?.tab ?? .overview {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab") }
+    }
+    /// The Hardware tab's subsection.
+    var hardwarePane: HardwarePane = SettingsTab.parse(UserDefaults.standard.string(forKey: "hardwarePane") ?? UserDefaults.standard.string(forKey: "settingsTab") ?? "")?.pane ?? .compute {
+        didSet { UserDefaults.standard.set(hardwarePane.rawValue, forKey: "hardwarePane") }
     }
     var host = HostInfo.current()
     var drives: [Drive] = []
