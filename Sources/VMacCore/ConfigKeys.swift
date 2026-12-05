@@ -83,7 +83,7 @@ public enum ConfigKeys {
         .init("audio.output", .bool, "Speakers."),
         .init("audio.input", .bool, "Microphone."),
 
-        .init("shares", .managed, "Shared folders.", command: "vmac share add | remove"),
+        .init("shares", .managed, "Shared folders.", command: "vmac share add | set | remove"),
 
         .init("region.locale", .text, "Locale, e.g. en_US or it_IT."),
         .init("region.languages", .list, "Preferred languages in order, e.g. en-US,it-IT."),

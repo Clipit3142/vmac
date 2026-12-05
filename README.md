@@ -63,6 +63,7 @@ vmac disk add 100G                  # data disk: the guest formats it at its nex
 vmac disk grow boot 96G             # or +32G; the guest grows its volume at the next start
 vmac disk remove data-1             # deletes the image and its snapshots
 vmac share add ~/src --rw           # the guest sees /Volumes/My Shared Files/src (read-only without --rw)
+vmac share set src --read-only      # or --rw, --rename NEW
 vmac share list / vmac share remove src
 vmac start --without-data           # boot with only the boot disk (a data disk's drive is unplugged)
 vmac disk drives --all              # the drives this VM's new disks go on, in priority order, plus the rest

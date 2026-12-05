@@ -13,10 +13,11 @@ struct ShareCmd: ParsableCommand {
         The guest sees each shared folder under /Volumes/My Shared Files/<name>.
           vmac share add ~/src --rw
           vmac share add ~/Downloads/assets --name assets
+          vmac share set assets --rw          # change access (or --read-only, --rename NEW)
           vmac share remove assets
         A running VM gets the change at once if it started with at least one shared folder; otherwise at its next start.
         """,
-        subcommands: [ListShares.self, Add.self, Remove.self, Apply.self], defaultSubcommand: ListShares.self)
+        subcommands: [ListShares.self, Add.self, Set.self, Remove.self, Apply.self], defaultSubcommand: ListShares.self)
 
     static let guestRoot = "/Volumes/My Shared Files"
 
@@ -56,13 +57,72 @@ struct ShareCmd: ParsableCommand {
                     throw VMacError(.usage, "\(url.path) isn't a folder")
                 }
                 let n = name ?? url.lastPathComponent
-                guard !n.isEmpty, !n.contains("/"), !n.hasPrefix(".") else { throw VMacError(.usage, "share names can't be empty, start with a dot or contain /") }
+                try ShareCmd.checkName(n)
                 guard !old.shares.contains(where: { $0.name == n }) else {
                     throw VMacError(.usage, "there's already a shared folder called '\(n)'", hint: "pick another with --name, or `vmac share remove \(n)` first")
                 }
                 var new = old
                 new.shares.append(ShareSpec(host: url.path, name: n, readOnly: !rw))
                 try ShareSync.save(b, old: old, new: new, json: globals.json, done: "shared \(Paths.tildify(url.path)) as \(guestRoot)/\(n) (\(rw ? "read-write" : "read-only"))")
+            }
+        }
+    }
+
+    static func checkName(_ n: String) throws {
+        guard !n.isEmpty, !n.contains("/"), !n.hasPrefix(".") else { throw VMacError(.usage, "share names can't be empty, start with a dot or contain /") }
+    }
+
+    static func index(of name: String, in c: VMConfig) throws -> Int {
+        guard let i = c.shares.firstIndex(where: { $0.name == name }) else {
+            throw VMacError(.notFound, "no shared folder '\(name)'",
+                            hint: c.shares.isEmpty ? "add one with `vmac share add PATH`" : "one of: \(c.shares.map(\.name).joined(separator: ", "))")
+        }
+        return i
+    }
+
+    struct Set: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Change a shared folder: its access or its name in the guest.",
+            discussion: """
+              vmac share set assets --rw              let the guest change files
+              vmac share set assets --read-only       back to read-only
+              vmac share set assets --rename art      now /Volumes/My Shared Files/art
+            """)
+        @Argument(help: "Share name, as `vmac share list` shows it.") var name: String
+        @Flag(name: .long, help: "Let the guest change files.") var rw = false
+        @Flag(name: .customLong("read-only"), help: "Make it read-only.") var readOnly = false
+        @Option(name: .long, help: "New name in the guest.") var rename: String?
+        @OptionGroup var globals: Globals
+
+        func validate() throws {
+            if rw && readOnly { throw ValidationError("--rw and --read-only can't be used together") }
+            if !rw && !readOnly && rename == nil { throw ValidationError("nothing to change: give --rw, --read-only or --rename") }
+        }
+
+        func run() throws {
+            try runSync(json: globals.json) {
+                let b = try globals.bundle()
+                let old = try b.loadConfig()
+                let i = try ShareCmd.index(of: name, in: old)
+                var new = old
+                var done: [String] = []
+                if rw || readOnly, new.shares[i].readOnly != readOnly {
+                    new.shares[i].readOnly = readOnly
+                    done.append(readOnly ? "read-only" : "read-write")
+                }
+                if let r = rename, r != name {
+                    try ShareCmd.checkName(r)
+                    guard !old.shares.contains(where: { $0.name == r }) else {
+                        throw VMacError(.usage, "there's already a shared folder called '\(r)'")
+                    }
+                    new.shares[i].name = r
+                    done.append("now \(guestRoot)/\(r)")
+                }
+                if done.isEmpty {
+                    Output.done(globals.json, "\(name) is already \(old.shares[i].readOnly ? "read-only" : "read-write")")
+                    return
+                }
+                try ShareSync.save(b, old: old, new: new, json: globals.json, done: "\(name): \(done.joined(separator: ", "))")
             }
         }
     }
@@ -75,9 +135,7 @@ struct ShareCmd: ParsableCommand {
             try runSync(json: globals.json) {
                 let b = try globals.bundle()
                 let old = try b.loadConfig()
-                guard old.shares.contains(where: { $0.name == name }) else {
-                    throw VMacError(.notFound, "no shared folder '\(name)'", hint: old.shares.isEmpty ? nil : "one of: \(old.shares.map(\.name).joined(separator: ", "))")
-                }
+                _ = try ShareCmd.index(of: name, in: old)
                 var new = old
                 new.shares.removeAll { $0.name == name }
                 try ShareSync.save(b, old: old, new: new, json: globals.json, done: "stopped sharing \(name)")

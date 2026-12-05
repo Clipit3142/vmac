@@ -746,11 +746,12 @@ vmac share <subcommand>
 The guest sees each shared folder under /Volumes/My Shared Files/<name>.
   vmac share add ~/src --rw
   vmac share add ~/Downloads/assets --name assets
+  vmac share set assets --rw          # change access (or --read-only, --rename NEW)
   vmac share remove assets
 A running VM gets the change at once if it started with at least one shared folder; otherwise at its next start.
 ```
 
-Subcommands: [`list`](#vmac-share-list), [`add`](#vmac-share-add), [`remove`](#vmac-share-remove).
+Subcommands: [`list`](#vmac-share-list), [`add`](#vmac-share-add), [`set`](#vmac-share-set), [`remove`](#vmac-share-remove).
 
 ### `vmac share list`
 
@@ -778,6 +779,29 @@ vmac share add <path> [options]
 | `<path>` | Host folder. |
 | `--name <name>` | Name in the guest (default: the folder's name). |
 | `--rw` | Let the guest change files (default: read-only). |
+| `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
+| `--json` | Machine-readable JSON output. |
+
+### `vmac share set`
+
+Change a shared folder: its access or its name in the guest.
+
+```
+vmac share set <name> [options]
+```
+
+```text
+  vmac share set assets --rw              let the guest change files
+  vmac share set assets --read-only       back to read-only
+  vmac share set assets --rename art      now /Volumes/My Shared Files/art
+```
+
+| Argument | Description |
+|---|---|
+| `<name>` | Share name, as `vmac share list` shows it. |
+| `--rw` | Let the guest change files. |
+| `--read-only` | Make it read-only. |
+| `--rename <rename>` | New name in the guest. |
 | `--vm <vm>` | VM folder path or name (default: current folder, or the one VM below it). |
 | `--json` | Machine-readable JSON output. |
 
